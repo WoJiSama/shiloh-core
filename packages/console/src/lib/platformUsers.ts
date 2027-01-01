@@ -7,12 +7,14 @@ export interface PlatformUser {
   role: PlatformRole
   disabled: boolean
   revision: number
+  roleIds?: string[]
   capabilities: string[]
   deviceAcl: Record<string, string[]>
 }
 
 export interface PlatformUserDirectory {
   tenantId: string
+  rootUserId?: string
   users: PlatformUser[]
   devices: string[]
 }
@@ -26,6 +28,7 @@ type NewUser = { username: string; password: string }
 type ExpectedUser = { userId: string; expectedRevision: number }
 export type PlatformUserChange =
   | ({ action: 'create' } & NewUser)
+  | ({ action: 'delete' } & ExpectedUser)
   | ({ action: 'reset'; password: string } & ExpectedUser)
   | ({ action: 'update' } & ExpectedUser & Pick<PlatformUser, 'role' | 'disabled' | 'capabilities' | 'deviceAcl'>)
 

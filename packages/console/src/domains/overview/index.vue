@@ -22,6 +22,7 @@ const unfinished = computed(() => tasks.value.filter((task) => ['pending', 'queu
 const online = computed(() => devices.value?.nodes.filter((node) => node.online).length)
 const deviceCount = computed(() => devices.value?.nodes.length ?? 0)
 const poolEntryCount = computed(() => pool.value?.entries.length ?? 0)
+const modelReady = computed(() => pool.value?.chatReady ?? Boolean(pool.value?.hasPrivateChat || poolEntryCount.value))
 const ONBOARDING_STORAGE_KEY = 'hespera.overview.onboardingDismissed'
 function readOnboardingDismissed() {
   try {
@@ -41,7 +42,7 @@ function dismissOnboarding() {
 }
 const showOnboarding = computed(() =>
   !onboardingDismissed.value && Boolean(
-    pool.value && poolEntryCount.value === 0 &&
+    pool.value && !modelReady.value &&
     work.value && tasks.value.length === 0 &&
     devices.value && deviceCount.value === 0
   )
@@ -162,7 +163,14 @@ const sections = computed(() => [
     <article class="sh-card domain-section">
       <header class="domain-header"><h2>{{ t('overview.remaining') }}</h2><RouterLink class="domain-button" to="/models">{{ t('overview.modelsLink') }}<ArrowUpRight :size="14" /></RouterLink></header>
       <p v-if="poolError" class="domain-error" role="alert">{{ publicError(locale, poolError) }}</p>
-      <div class="domain-metrics">
+      <div v-if="pool?.managedBy === 'platform'" class="domain-stack">
+        <p>{{ t(pool.chatReady ? pool.privateSelected ? 'models.privateChatReady' : 'models.publicChatReady' :
+          pool.privateSelected ? 'models.privateChatUnavailable' : 'models.chatUnavailable') }}</p>
+        <p v-if="pool.dailyBudgets && !pool.privateSelected" class="domain-muted">
+          {{ t('models.sharedCallsRemaining', { count: pool.dailyBudgets.publicRemaining }) }}
+        </p>
+      </div>
+      <div v-else class="domain-metrics">
         <RouterLink v-for="tile in quotaTiles" :key="tile.id" :to="{ path: '/models', query: { provider: tile.id } }" class="domain-row overview-link overview-ring">
           <QuotaRing :value="tileQuota(pool, tile.id)" :label="t(tile.label)" :tone="tile.tone" />
           <div class="ring-meta">
@@ -184,13 +192,13 @@ const sections = computed(() => [
         <div class="onboarding-step">
           <div class="domain-row domain-split">
             <h3>{{ t('overview.stepModelsTitle') }}</h3>
-            <span class="domain-badge" :data-tone="poolEntryCount > 0 ? 'ok' : 'warn'">
-              {{ poolEntryCount > 0 ? t('overview.configuredCount', { count: poolEntryCount }) : t('overview.stepPending') }}
+            <span class="domain-badge" :data-tone="modelReady ? 'ok' : 'warn'">
+              {{ modelReady ? t('models.configured') : t('overview.stepPending') }}
             </span>
           </div>
           <p class="domain-muted">{{ t('overview.stepModelsDesc') }}</p>
           <div class="domain-actions">
-            <RouterLink class="domain-button" :data-tone="poolEntryCount === 0 ? 'brand' : undefined" to="/models">{{ t('overview.modelsLink') }}<ArrowUpRight :size="14" /></RouterLink>
+            <RouterLink class="domain-button" :data-tone="!modelReady ? 'brand' : undefined" to="/models">{{ t('overview.modelsLink') }}<ArrowUpRight :size="14" /></RouterLink>
           </div>
         </div>
         <div class="onboarding-step">

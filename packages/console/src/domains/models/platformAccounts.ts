@@ -16,21 +16,27 @@ export type AccountKey = {
   latencyMs: number
 }
 export type AccountUsage = { accountId: string; model: string; hourMs: number; usedUnits: number; callCount: number }
+type Budget = { limit: number; used: number; held: number; remaining: number }
+export type DailyModelBudgets = { startsAt: number; resetsAt: number; public: Budget; personal?: Budget; publicRemaining: number }
 export type PrivateModelChannel = {
   channelId: string
   baseUrl: string
   model: string
   enabled: boolean
   credentialConfigured: boolean
+  credentialState?: AccountKey['state'] | 'missing'
+  reason?: string
+  cooldownUntil?: number
   revision: number
 }
 export type PrivateModelChange =
   | { action: 'private-save'; channelId?: string; baseUrl: string; model: string; enabled: boolean; apiKey?: string; expectedRevision: number }
-  | { action: 'private-delete'; channelId: string; expectedRevision: number }
+  | { action: 'private-delete' | 'private-test'; channelId: string; expectedRevision: number }
 export type AccountPoolSnapshot = {
   channels: AccountChannel[]
   keys: AccountKey[]
   hourly: AccountUsage[]
+  dailyBudgets?: DailyModelBudgets
   endpointRefs?: string[]
   privateChannels: PrivateModelChannel[]
   canManagePublic: boolean

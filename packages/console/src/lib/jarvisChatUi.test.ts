@@ -1,10 +1,12 @@
 import { flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
-import { NMessageProvider } from 'naive-ui'
+import { NMessageProvider, NSelect } from 'naive-ui'
 import { h } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisChatPage from '../pages/JarvisChatPage.vue'
+import WorkspacePage from '../domains/workspace/index.vue'
 import { authState } from './api'
+import { consoleQueries } from './consoleQueries'
 import type { JarvisChatMessageDto, JarvisSessionSummary } from './jarvisApi'
 import { appendLiveMessages, createSessionView, type TimelineMessage } from './jarvisChatState'
 import * as markdown from './jarvisMarkdown'
@@ -53,6 +55,74 @@ function noRecords(path: string) {
   return new Response(null, { status: 404 })
 }
 
+it.each(['chat', 'workspace'] as const)('retries a recoverable %s turn using the saved persona and original payload', async (page) => {
+  const id = 'ws-recovery'
+  const roles = [{ personaId: 'review', name: 'Reviewer' }, { personaId: 'default', name: 'Hespera' }]
+  let binding = { sessionId: id, title: 'Recovery fixture', personaId: 'review', revision: 1, focusDeviceId: null }
+  const sent: Array<Record<string, unknown>> = []
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request, init) => {
+    const { pathname } = url(request)
+    const item = () => ({ ...summary(id, binding.title), personaId: binding.personaId, bindingRevision: binding.revision })
+    if (pathname === '/api/workspace-sessions') {
+      if (init?.method === 'POST') binding = { ...binding, personaId: 'default', revision: 2 }
+      return Response.json({ roles, sessions: [binding], devices: [], canCreateRoles: true })
+    }
+    if (pathname === '/api/jarvis/personas') return Response.json({ available: true, personas: roles.map(({ personaId, name }) => ({ id: personaId, name })) })
+    if (pathname === '/api/jarvis/workspace') return Response.json({ attachmentProfile: 'standard', turnStatus: true,
+      builtInTools: ['tools.search'], approvals: { list: false, decide: false, createInChat: false }, reminders: { list: true, createInChat: false } })
+    if (pathname === '/api/account-pool') return Response.json({ managedBy: 'platform', chatReady: true, entries: [] })
+    if (pathname === '/api/jarvis/sessions') return Response.json({ sessions: [item()] })
+    if (pathname.endsWith('/messages')) return Response.json({ session: item(), personaId: binding.personaId,
+      bindingRevision: binding.revision, messages: [], revision: 1 })
+    if (pathname.includes('/turns/')) return Response.json({ clientTurnId: sent[0]?.clientTurnId, state: 'failed', retryable: true })
+    if (pathname === '/api/jarvis/chat/stream') {
+      sent.push(JSON.parse(String(init?.body)))
+      return new Response('event: error\ndata: {"type":"error","code":"rate_limited"}\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    }
+    return noRecords(pathname)
+  }))
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/workspace', component: WorkspacePage }, { path: '/workspace/chat', component: JarvisChatPage },
+    ...['/models', '/devices', '/personas', '/memory', '/system'].map(path => ({ path, component: { render: () => null } })),
+  ] })
+  await router.push({ path: page === 'chat' ? '/workspace/chat' : '/workspace', query: { session: id } })
+  const wrapper = mount(NMessageProvider, { slots: { default: () => h(RouterView) }, global: { plugins: [router] } })
+  cleanups.push(() => wrapper.unmount())
+  const button = (name: RegExp) => wrapper.findAll('button').find(item => name.test(item.text()))
+  const form = page === 'chat' ? 'form.composer' : 'article form.domain-stack'
+  await vi.waitFor(() => expect(wrapper.find(form + ' textarea').exists()).toBe(true))
+  if (page === 'chat') {
+    await vi.waitFor(() => expect(wrapper.findAllComponents(NSelect)
+      .find(component => component.attributes('class')?.includes('session-persona'))?.props('value')).toBe('review'))
+    const picker = wrapper.get('input[type="file"]')
+    Object.defineProperty(picker.element, 'files', { value: [new File(['test attachment'], 'source.txt')] })
+    await picker.trigger('change')
+    await vi.waitFor(() => expect(wrapper.get('.composer-attachments').text()).toMatch(/全文|Full text/u))
+  }
+  await wrapper.get(form + ' textarea').setValue('Recover the same turn')
+  await wrapper.get(form).trigger('submit')
+  await vi.waitFor(() => expect(sent).toHaveLength(1))
+  const check = /查询发送状态|Check turn status/u
+  const retry = /重试上一条消息|Retry the same message/u
+  await vi.waitFor(() => expect(button(check)).toBeDefined())
+  await button(check)!.trigger('click')
+  await vi.waitFor(() => expect(button(retry)).toBeDefined())
+  if (page === 'chat') {
+    const selector = wrapper.findAllComponents(NSelect).find(component => component.attributes('class')?.includes('session-persona'))
+    expect(selector?.props('value')).toBe('review')
+    selector!.vm.$emit('update:value', 'default')
+    await vi.waitFor(() => expect(selector!.props('value')).toBe('default'))
+    expect(sent[0]?.attachments).toEqual([{ kind: 'file', name: 'source.txt', mime: 'text/plain', base64: btoa('test attachment') }])
+  } else {
+    await wrapper.get('article select').setValue('default')
+    await vi.waitFor(() => expect(wrapper.text()).toMatch(/会话人设已更新|Session persona updated/u))
+  }
+  await button(retry)!.trigger('click')
+  await vi.waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent[0]).toMatchObject({ personaId: 'review', revision: 1, text: 'Recover the same turn' })
+  expect(sent[1]).toEqual({ ...sent[0], personaId: 'default', revision: 2 })
+})
+
 function openPage() {
   const wrapper = mount(NMessageProvider, {
     slots: { default: () => h(JarvisChatPage) },
@@ -66,6 +136,7 @@ const cleanups: Array<() => void> = []
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup()
   authState.value = null
+  consoleQueries.clear(false)
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -388,6 +459,7 @@ describe('Web chat continuity', () => {
       history: createMemoryHistory(),
       routes: [
         { path: '/workspace/chat', component: JarvisChatPage },
+        { path: '/workspace', component: WorkspacePage },
         { path: '/devices', component: { template: '<p>设备</p>' } },
         { path: '/personas', component: { template: '<p>人设</p>' } },
         { path: '/memory', component: { template: '<p>记忆</p>' } },
@@ -470,6 +542,47 @@ describe('Web chat continuity', () => {
     expect(attachments.text()).toContain('sample.pdf')
   })
 
+  it('uses real standard capabilities, sends 6,000 Chinese characters, and retries a confirmed failure with the same payload', async () => {
+    const requests: Array<{ clientTurnId: string; attachments: { name: string; base64: string }[] }> = []
+    let status = 'failed'
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request, init) => {
+      const { pathname } = url(request)
+      if (pathname === '/api/jarvis/workspace') return Response.json({ attachmentProfile: 'standard', turnStatus: true,
+        builtInTools: ['tools.search'], approvals: { list: false, decide: false, createInChat: false }, reminders: { list: true, createInChat: false } })
+      if (pathname.includes('/turns/')) return Response.json({ clientTurnId: requests.at(-1)!.clientTurnId,
+        state: status, retryable: status === 'failed', errorCode: status === 'failed' ? 'rate_limited' : 'turn_unknown' })
+      if (pathname !== '/api/jarvis/chat/stream') return noRecords(pathname)
+      requests.push(JSON.parse(String(init?.body)))
+      const code = requests.length === 1 ? 'rate_limited' : 'turn_unknown'
+      return new Response(`event: error\ndata: ${JSON.stringify({ type: 'error', code })}\n\n`,
+        { headers: { 'content-type': 'text/event-stream' } })
+    }))
+    const wrapper = openPage()
+    const button = (name: string) => wrapper.findAll('button').find(item => item.text() === name)
+    await vi.waitFor(() => expect(wrapper.text()).toContain('搜索网页'))
+    expect(wrapper.get('.prompts').text()).not.toMatch(/NAS|待审批|设置提醒/u)
+    const content = '中文'.repeat(3_000)
+    const picker = wrapper.get('input[type="file"]')
+    Object.defineProperty(picker.element, 'files', { value: [new File([content], '资料.rs')] })
+    await picker.trigger('change')
+    await vi.waitFor(() => expect(wrapper.get('.composer-attachments').text()).toContain('全文'))
+    await wrapper.get('textarea').setValue('请总结附件')
+    await wrapper.get('form.composer').trigger('submit')
+    await vi.waitFor(() => expect(button('查询发送状态')).toBeDefined())
+    const raw = atob(requests[0]!.attachments[0]!.base64)
+    expect(new TextDecoder().decode(Uint8Array.from(raw, byte => byte.charCodeAt(0)))).toBe(content)
+    await button('查询发送状态')!.trigger('click')
+    await vi.waitFor(() => expect(button('重试上一条消息')).toBeDefined())
+    status = 'unknown'
+    await button('重试上一条消息')!.trigger('click')
+    await vi.waitFor(() => expect(requests).toHaveLength(2))
+    expect(requests[1]).toEqual(requests[0])
+    await vi.waitFor(() => expect(button('查询发送状态')).toBeDefined())
+    await button('查询发送状态')!.trigger('click')
+    await vi.waitFor(() => expect(wrapper.text()).toContain('模型可能已经处理此请求'))
+    expect(button('重试上一条消息')).toBeUndefined()
+  })
+
   it('shows saved attachment access when opening history again', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request) => {
       const { pathname } = url(request)
@@ -546,5 +659,69 @@ describe('Web chat continuity', () => {
 
     await vi.advanceTimersByTimeAsync(60_000)
     expect(streamCalls).toBe(3)
+  })
+})
+
+it('continues a workspace transcript in chat and sends using the saved persona and revision', async () => {
+  const id = 'ws-review'
+  let current = { sessionId: id, title: 'Review workspace', personaId: 'review', revision: 1, focusDeviceId: null }
+  const roles = [{ personaId: 'review', name: 'Reviewer' }, { personaId: 'default', name: 'Hespera' }]
+  const workspace = () => ({ roles, sessions: [current], canCreateRoles: true, devices: [] })
+  const item = () => ({ ...summary(id, current.title), personaId: current.personaId, bindingRevision: current.revision })
+  const chat = liveStream()
+  const api = vi.fn<typeof fetch>(async (request, init) => {
+    const { pathname, searchParams } = url(request)
+    if (pathname === '/api/workspace-sessions') {
+      if (init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual({ action: 'bind', sessionId: id, personaId: 'default', revision: 1 })
+        current = { ...current, personaId: 'default', revision: 2 }
+      }
+      return Response.json(workspace())
+    }
+    if (pathname === '/api/jarvis/personas') return Response.json({ available: true, personas: roles.map(({ personaId, name }) => ({ id: personaId, name })) })
+    if (pathname === '/api/jarvis/sessions') return Response.json({ sessions: [item()] })
+    if (pathname === '/api/jarvis/sessions/' + id + '/messages') {
+      return Response.json({ session: item(), personaId: current.personaId, bindingRevision: current.revision,
+        messages: searchParams.has('afterSeq') ? [] : [message(1, 'Stored workspace history')], revision: 1 })
+    }
+    if (pathname === '/api/jarvis/chat/stream') return chat.response
+    if (pathname === '/api/account-pool') return Response.json({ entries: [] })
+    return noRecords(pathname)
+  })
+  vi.stubGlobal('fetch', api)
+  const empty = { render: () => null }
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/workspace/chat', component: JarvisChatPage }, { path: '/workspace', component: WorkspacePage },
+    ...['/models', '/devices', '/personas', '/memory', '/system'].map(path => ({ path, component: empty })),
+  ] })
+  await router.push('/workspace')
+  const wrapper = mount(NMessageProvider, { slots: { default: () => h(RouterView) }, global: { plugins: [router] } })
+  cleanups.push(() => wrapper.unmount())
+  await vi.waitFor(() => expect(wrapper.get('.domain-list-item').text()).toContain('Review workspace'))
+  await wrapper.get('.domain-list-item').trigger('click')
+  await vi.waitFor(() => expect(wrapper.text()).toContain('Stored workspace history'))
+  const chatPath = wrapper.get('a[href^="/workspace/chat"]').attributes('href')!
+  expect(chatPath).toBe('/workspace/chat?session=' + id)
+  await router.push(chatPath)
+  await vi.waitFor(() => expect(wrapper.text()).toContain('Stored workspace history'))
+  const selector = wrapper.findAllComponents(NSelect).find(component => component.attributes('class')?.includes('session-persona'))
+  expect(selector?.props('value')).toBe('review')
+  selector?.vm.$emit('update:value', 'default')
+  await vi.waitFor(() => expect(selector?.props('value')).toBe('default'))
+  expect(wrapper.text()).toContain('Stored workspace history')
+  await wrapper.get('textarea').setValue('Continue this thread')
+  await wrapper.get('form.composer').trigger('submit')
+  await vi.waitFor(() => {
+    const call = api.mock.calls.find(([request]) => url(request).pathname === '/api/jarvis/chat/stream')
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ sessionId: id, personaId: 'default', revision: 2 })
+  })
+  chat.write('error', { code: 'budget_exhausted', message: 'Daily budget exhausted' })
+  chat.close()
+  await vi.waitFor(() => expect(wrapper.text()).toMatch(/今日模型调用额度|daily model call budget/u))
+  const workbenchPath = wrapper.get('a[href^="/workspace?"]').attributes('href')!
+  await router.push(workbenchPath)
+  await vi.waitFor(() => {
+    expect(wrapper.text()).toContain('Stored workspace history')
+    expect(wrapper.get<HTMLSelectElement>('.workspace-chat select').element.value).toBe('default')
   })
 })

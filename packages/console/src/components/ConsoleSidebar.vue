@@ -2,11 +2,12 @@
 import { reactive, watch } from 'vue'
 import { ChevronDown, Pin } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
-import { navigationSections, type NavLink } from '../lib/shellNavigation'
+import type { NavLink } from '../lib/shellNavigation'
 import { useUiPreferences } from '../shared-ui'
 
 const props = defineProps<{
   compact?: boolean
+  sections: { label: NavLink['label']; links: NavLink[] }[]
   badges: Record<'approvals' | 'sessions', number>
   pins: { id: string; label: string }[]
 }>()
@@ -33,8 +34,8 @@ function sectionActive(link: NavLink) {
 function count(link: NavLink) {
   return link.badge ? props.badges[link.badge] : 0
 }
-watch(() => route.path, () => {
-  for (const section of navigationSections) {
+watch([() => route.path, () => props.sections], () => {
+  for (const section of props.sections) {
     for (const link of section.links) {
       if (link.children && (sectionActive(link) || link.children.some((child) => router.resolve(child.to).path === route.path))) {
         openGroups.add(link.to)
@@ -47,7 +48,7 @@ watch(() => route.path, () => {
 
 <template>
   <nav class="shell-navigation" :aria-label="t('shell.menu')" :data-compact="compact || undefined">
-    <section v-for="section in navigationSections" :key="section.label">
+    <section v-for="section in sections" :key="section.label">
       <button class="section-toggle" type="button" :aria-expanded="!closed.has(section.label)" :title="t(section.label)"
         @click="toggle(closed, section.label)"><span class="nav-label">{{ t(section.label) }}</span><ChevronDown :size="13" /></button>
       <div v-show="!closed.has(section.label)" class="section-links">

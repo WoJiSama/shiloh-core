@@ -65,7 +65,7 @@ const qqKernel = {
   groupChatEnabled: true,
   defaultGroupParticipation: 'addressed_only',
   groupCooldownMs: 15500,
-  wakeAliases: ['希洛', 'shiloh'],
+  wakeAliases: ['Hespera'],
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice', 'unmounted-pack'],
   groupPolicies: [
     {
@@ -334,7 +334,7 @@ describe('QQ kernel settings', () => {
       groupChatEnabled: false,
       defaultGroupParticipation: 'lightweight_natural',
       groupCooldownMs: 45000,
-      wakeAliases: ['希洛', 'shiloh'],
+      wakeAliases: ['Hespera'],
       defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
       groupPolicies: []
     })

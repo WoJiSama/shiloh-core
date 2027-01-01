@@ -27,6 +27,24 @@ const data: AccountPoolSnapshot = {
 }
 afterEach(() => vi.resetAllMocks())
 
+it('shows daily public and personal limits, outstanding holds, effective remaining calls and the next reset', async () => {
+  transport.query.mockResolvedValue({ ...data, dailyBudgets: {
+    startsAt: 0, resetsAt: 86_400_000, publicRemaining: 0,
+    public: { limit: 1000, used: 50, held: 1, remaining: 949 },
+    personal: { limit: 10, used: 8, held: 2, remaining: 0 },
+  } })
+  const wrapper = mount(PlatformAccountPool)
+  try {
+    await flushPromises()
+    const budget = wrapper.get('section[aria-labelledby="model-budget-heading"]')
+    expect(budget.text()).toContain('Resets 86400000')
+    expect(budget.text()).toContain('Shared calls available to you 0')
+    expect(budget.findAll('tbody tr').map(row => row.findAll('td').map(td => td.text()))).toEqual([
+      ['1000', '50', '1', '949'], ['10', '8', '2', '0'],
+    ])
+  } finally { wrapper.unmount() }
+})
+
 it('renders hourly usage and updates a credential with only its identifier', async () => {
   transport.query.mockResolvedValue(data)
   transport.mutate.mockResolvedValue({})
@@ -158,6 +176,23 @@ it('updates and removes a private model with its current revision', async () => 
     await wrapper.findAll('button').filter(button => button.text() === 'Remove')[1]!.trigger('click')
     await flushPromises()
     expect(JSON.parse(transport.mutate.mock.calls[1]![1].body)).toEqual({ action: 'private-delete', channelId: 'own', expectedRevision: 7 })
+  } finally { wrapper.unmount() }
+})
+
+it('reports private credential failures and tests the selected revision without sending the key', async () => {
+  const channel = { channelId: 'own', baseUrl: 'https://provider.example/v1/', model: 'personal', enabled: true,
+    credentialConfigured: true, credentialState: 'disabled', reason: 'unauthorized', cooldownUntil: 0, revision: 7 }
+  transport.query.mockResolvedValue({ ...data, canUsePrivate: true, privateChannels: [channel] })
+  transport.mutate.mockResolvedValue({ privateChannels: [{ ...channel, credentialState: 'active', reason: '', revision: 8 }] })
+  const wrapper = mount(PlatformAccountPool)
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('Credential disabled')
+    expect(wrapper.text()).toContain('The provider rejected the API key')
+    await wrapper.findAll('button').find(button => button.text() === 'Test and restore credential')?.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[0]![1].body)).toEqual({ action: 'private-test', channelId: 'own', expectedRevision: 7 })
+    expect(wrapper.text()).toContain('Credential test passed')
   } finally { wrapper.unmount() }
 })
 

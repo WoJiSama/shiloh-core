@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
+import { enUS, zhCN } from '../../../shared-ui/messages/tasks'
 import { fetchDeviceNodes, type DeviceNode } from '../../../lib/deviceNodes'
 import type {
   CoordinatorFence, WorkflowCondition, WorkflowDecision, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRun,
@@ -9,6 +10,7 @@ import type {
 const props = defineProps<{ graph: WorkflowGraph; selected: string; running: boolean; run?: WorkflowRun | undefined; en: boolean; dark: boolean }>()
 const emit = defineEmits<{ change: [graph: WorkflowGraph]; remove: []; watch: [nodeId: string]; decide: [decision: WorkflowDecision] }>()
 const t = (english: string, chinese: string) => props.en ? english : chinese
+const messages = computed(() => props.en ? enUS : zhCN)
 const graph = computed(() => {
   if (!props.running || !props.run) return props.graph
   const source = props.run.graph
@@ -30,13 +32,13 @@ onUnmounted(() => lookup.abort())
 const node = computed(() => graph.value.nodes.find(item => item.id === props.selected))
 const edge = computed(() => graph.value.edges.find(item => item.id === props.selected))
 const step = computed(() => props.run?.steps.filter(item => item.nodeId === node.value?.id && !item.childId && item.resolution !== 'replaced').at(-1))
+const canContinue = computed(() => !!props.run && !props.run.pauseReason && ['PAUSED', 'RUNNING'].includes(props.run.status))
 const wait = computed(() => {
-  const candidates = props.run?.steps.filter(item => item.resolution !== 'replaced' &&
-    (item.state === 'WAITING_APPROVAL' || item.state === 'UNKNOWN' || item.state === 'FAILED')) ?? []
+  const candidates = props.run?.steps.filter(item => !item.resolution && (item.state === 'UNKNOWN' || (canContinue.value && (item.state === 'WAITING_APPROVAL' && !item.mergeApproved || item.state === 'FAILED')))) ?? []
   return candidates.find(item => item.id === step.value?.id) ?? candidates[0]
 })
-const canAcceptVerdict = computed(() => wait.value?.waitReason === 'inconclusive' &&
-  graph.value.edges.some(edge => edge.from === wait.value?.nodeId && edge.when === 'PASS'))
+const canAcceptVerdict = computed(() => canContinue.value && wait.value?.waitReason === 'inconclusive' &&
+  graph.value.edges.some(edge => edge.from === wait.value?.nodeId && (edge.when === 'PASS' || edge.to === edge.from)))
 const lane = computed(() => graph.value.lanes?.find(item => item.id === node.value?.laneId))
 const executable = (item: WorkflowNode) => item.kind === 'cli' || item.kind === 'action' &&
   graph.value.lanes?.some(lane => lane.id === item.laneId && lane.binding.kind === 'cli')
@@ -144,7 +146,8 @@ function number(event: Event, min: number, max: number) {
   return Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined
 }
 function decide(action: WorkflowDecision['action']) {
-  if (!props.run || !['RUNNING', 'PAUSED'].includes(props.run.status)) return
+  if (!props.run || props.run.status === 'SUCCEEDED') return
+  if (!canContinue.value && action !== 'mark_not_executed' && action !== 'settle_late_success' && action !== 'settle_executed_failure' && action !== 'stop') return
   emit('decide', action === 'stop' ? { action } : wait.value ? { action, stepId: wait.value.id } : { action })
 }
 </script>
@@ -186,16 +189,26 @@ function decide(action: WorkflowDecision['action']) {
         <button v-if="watched" class="action primary watch-button" type="button" data-testid="workflow-watch-open" @click="emit('watch', watched.id)">
           {{ t('Watch live CLI', '打开实时 CLI 观战') }}
         </button>
-        <section v-if="(wait || run.pauseReason) && ['PAUSED', 'RUNNING'].includes(run.status)" class="decision">
+        <section v-if="(wait || run.pauseReason) && (run.status !== 'STOPPED' || wait?.state === 'UNKNOWN') && run.status !== 'SUCCEEDED'" class="decision">
           <strong>{{ t('Awaiting your decision', '等待你的裁决') }}</strong>
           <span v-if="wait">{{ labelOf(wait.nodeId) }} · {{ states[wait.state] }}</span>
           <span v-if="wait?.waitReason || run.pauseReason">{{ reasons[wait?.waitReason ?? run.pauseReason ?? ''] }}</span>
-          <button v-if="wait?.waitReason === 'approval' || wait?.waitReason === 'merge'" class="action positive" type="button" data-testid="workflow-decision-approve" @click="decide('approve')">{{ t('Approve and continue', '批准并继续') }}</button>
+          <span v-if="wait?.mergeState === 'expired'">{{ messages['tasks.mergeExpired'] }}</span>
+          <button v-if="canContinue && (wait?.waitReason === 'approval' || wait?.waitReason === 'merge')" class="action positive" type="button" data-testid="workflow-decision-approve" @click="decide('approve')">{{ t('Approve and continue', '批准并继续') }}</button>
           <button v-if="canAcceptVerdict" class="action positive" type="button" data-testid="workflow-decision-approve" @click="decide('approve')">{{ t('Confirm the check passed', '确认检查通过') }}</button>
-          <button v-if="wait?.waitReason === 'loop_limit'" class="action primary" type="button" data-testid="workflow-decision-add_round" @click="decide('add_round')">{{ t('Allow one more round', '允许再跑一轮') }}</button>
+          <button v-if="canContinue && wait?.waitReason === 'loop_limit'" class="action primary" type="button" data-testid="workflow-decision-add_round" @click="decide('add_round')">{{ t('Allow one more round', '允许再跑一轮') }}</button>
           <button v-if="wait?.state === 'FAILED'" class="action" type="button" data-testid="workflow-decision-retry" @click="decide('retry')">{{ t('Retry failed step', '重试失败步骤') }}</button>
-          <button v-if="wait?.state === 'UNKNOWN'" class="action" type="button" data-testid="workflow-decision-mark_not_executed" @click="decide('mark_not_executed')">{{ t('Confirm the step did not run', '确认该步骤未执行') }}</button>
-          <button class="action danger" type="button" data-testid="workflow-decision-stop" @click="decide('stop')">{{ t('Stop run', '停止运行') }}</button>
+          <template v-if="wait?.state === 'UNKNOWN' && wait.lateSuccess">
+            <span>{{ canContinue ? t('The device reported success after reconnecting. Stop the run to settle this step.', '设备重连后返回了成功回执。请先停止运行，再结算此步骤。') : t('The device reported success. Settlement counts this step against the budget and releases its locks. The run stays paused or stopped.', '设备已返回成功回执。结算将计入本次预算并释放写锁，运行保持暂停或停止。') }}</span>
+            <button v-if="!canContinue" class="action" type="button" data-testid="workflow-decision-settle_late_success" @click="decide('settle_late_success')">{{ t('Confirm execution and settle', '确认已执行并结算') }}</button>
+          </template>
+          <template v-else-if="wait?.state === 'UNKNOWN'">
+            <span v-if="wait.lateFailure">{{ messages['tasks.lateFailure'] }}</span>
+            <button v-else class="action" type="button" data-testid="workflow-decision-mark_not_executed" @click="decide('mark_not_executed')">{{ t('Confirm the step did not run', '确认该步骤未执行') }}</button>
+            <span>{{ messages['tasks.settleFailureHint'] }}</span>
+            <button class="action" type="button" data-testid="workflow-decision-settle_executed_failure" @click="decide('settle_executed_failure')">{{ messages['tasks.settleFailure'] }}</button>
+          </template>
+          <button v-if="run.status !== 'STOPPED'" class="action danger" type="button" data-testid="workflow-decision-stop" @click="decide('stop')">{{ t('Stop run', '停止运行') }}</button>
         </section>
       </template>
     </template>

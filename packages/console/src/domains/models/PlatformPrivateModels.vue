@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue'
-import { useUiPreferences } from '../../shared-ui'
+import { ApiError } from '../../lib/api'
+import { formatDate, useUiPreferences } from '../../shared-ui'
 import { post, publicError } from '../resource'
 import { accountPoolPath, accountPoolTag, type PrivateModelChange, type PrivateModelChannel } from './platformAccounts'
+import { poolTag } from './pool'
 
 defineProps<{ channels: readonly PrivateModelChannel[] }>()
 const { locale, t } = useUiPreferences()
@@ -11,7 +13,14 @@ const pendingRemoval = ref<PrivateModelChannel>()
 const busy = ref(false)
 const invalid = ref(false)
 const error = shallowRef<unknown>()
-const success = ref<'privateModels.saved' | 'privateModels.removed'>()
+const success = ref<'privateModels.saved' | 'privateModels.removed' | 'privateModels.testPassed'>()
+const probeFailed = ref(false)
+const failureReasons = ['unauthorized', 'arrears', 'banned', 'rate_limited', 'unavailable'] as const
+
+function reasonLabel(reason: string | undefined) {
+  const key = failureReasons.find(candidate => candidate === reason)
+  return key ? t(`privateModels.${key}`) : ''
+}
 
 function reset() {
   draft.value = undefined
@@ -19,6 +28,7 @@ function reset() {
   invalid.value = false
   error.value = undefined
   success.value = undefined
+  probeFailed.value = false
 }
 
 function edit(channel?: PrivateModelChannel) {
@@ -36,11 +46,19 @@ async function submit(change: PrivateModelChange) {
   if (busy.value) return
   busy.value = true
   error.value = undefined
+  probeFailed.value = false
   try {
-    await post(accountPoolPath, change, [accountPoolTag])
+    const result = await post<{ privateChannels: PrivateModelChannel[] }>(accountPoolPath, change, [accountPoolTag, poolTag])
     reset()
-    success.value = change.action === 'private-delete' ? 'privateModels.removed' : 'privateModels.saved'
-  } catch (cause) { error.value = cause } finally { busy.value = false }
+    if (change.action === 'private-test') {
+      if (result.privateChannels.find(channel => channel.channelId === change.channelId)?.credentialState === 'active') {
+        success.value = 'privateModels.testPassed'
+      } else probeFailed.value = true
+    } else success.value = change.action === 'private-delete' ? 'privateModels.removed' : 'privateModels.saved'
+  } catch (cause) {
+    if (change.action === 'private-save' && cause instanceof ApiError && cause.details.error === 'invalid_request') invalid.value = true
+    else error.value = cause
+  } finally { busy.value = false }
 }
 
 async function save() {
@@ -59,6 +77,10 @@ async function remove() {
   const channel = pendingRemoval.value
   if (channel) await submit({ action: 'private-delete', channelId: channel.channelId, expectedRevision: channel.revision })
 }
+
+function test(channel: PrivateModelChannel) {
+  return submit({ action: 'private-test', channelId: channel.channelId, expectedRevision: channel.revision })
+}
 </script>
 
 <template>
@@ -69,16 +91,23 @@ async function remove() {
     </div>
     <p v-if="!channels.length && !draft" class="domain-muted">{{ t('privateModels.empty') }}</p>
     <p v-if="error" class="domain-error" role="alert">{{ publicError(locale, error) }}</p>
+    <p v-if="probeFailed" class="domain-error" role="alert">{{ t('privateModels.testFailed') }}</p>
     <p v-if="success" class="domain-muted" role="status">{{ t(success) }}</p>
     <div v-for="channel in channels" :key="channel.channelId" class="private-channel domain-stack">
       <div class="domain-row domain-split">
         <div class="domain-wrap private-channel-address">
           <strong>{{ channel.model }}</strong>
           <p class="domain-muted">{{ channel.baseUrl }}</p>
-          <p v-if="channel.credentialConfigured" class="domain-muted">{{ t('privateModels.keySaved') }}</p>
+          <p v-if="channel.credentialState" class="domain-muted">{{ t(`privateModels.${channel.credentialState}`) }}</p>
+          <p v-else-if="channel.credentialConfigured" class="domain-muted">{{ t('privateModels.keySaved') }}</p>
+          <p v-if="reasonLabel(channel.reason)" class="domain-muted">{{ reasonLabel(channel.reason) }}</p>
+          <p v-if="channel.cooldownUntil && channel.cooldownUntil > Date.now()" class="domain-muted">
+            {{ t('models.remoteCooldown', { time: formatDate(locale, channel.cooldownUntil) }) }}
+          </p>
         </div>
         <div class="domain-actions">
           <span class="domain-badge" :data-tone="channel.enabled ? 'ok' : undefined">{{ t(channel.enabled ? 'common.on' : 'common.off') }}</span>
+          <button v-if="channel.credentialConfigured" class="domain-button" type="button" :disabled="busy" @click="test(channel)">{{ t('privateModels.test') }}</button>
           <button class="domain-button" type="button" :disabled="busy" @click="edit(channel)">{{ t('privateModels.edit') }}</button>
           <button class="domain-button" type="button" :disabled="busy" @click="confirmRemoval(channel)">{{ t('privateModels.remove') }}</button>
         </div>

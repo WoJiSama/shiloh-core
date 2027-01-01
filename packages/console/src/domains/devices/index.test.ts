@@ -163,7 +163,7 @@ describe('Devices domain pet toggle and 1-click approval', () => {
     const calls: Array<{ path: string; method: string; body?: unknown }> = []
     const pendingDevice = {
       deviceId: 'node-mac-1',
-      name: 'Shiloh Desktop',
+      name: 'Hespera',
       platform: 'macos',
       kind: 'Desktop',
       status: 'pending',
@@ -223,7 +223,7 @@ describe('Devices domain pet toggle and 1-click approval', () => {
           body: { deviceId: 'node-mac-1', enabled: true },
         },
       ])
-      expect(page.get('[role="status"]').text()).toContain('Approved "Shiloh Desktop"')
+      expect(page.get('[role="status"]').text()).toContain('Approved "Hespera"')
     } finally {
       page.unmount()
     }
@@ -388,7 +388,7 @@ describe('Devices domain pet toggle and 1-click approval', () => {
     let nodeFetches = 0
     const pendingDevice = {
       deviceId: 'node-mac-online',
-      name: 'Shiloh Desktop',
+      name: 'Hespera',
       platform: 'macos',
       kind: 'Desktop',
       status: 'pending',
@@ -421,7 +421,7 @@ describe('Devices domain pet toggle and 1-click approval', () => {
           nodes: deviceOnline
             ? [{
                 deviceId: 'node-mac-online',
-                name: 'Shiloh Desktop',
+                name: 'Hespera',
                 transport: 'workflow',
                 platform: 'macos',
                 online: true,
@@ -445,7 +445,7 @@ describe('Devices domain pet toggle and 1-click approval', () => {
       await banner.get('form').trigger('submit')
       await flushPromises()
 
-      expect(page.get('.device-approved-notice').text()).toContain('Approved "Shiloh Desktop". Waiting for it to come online…')
+      expect(page.get('.device-approved-notice').text()).toContain('Approved "Hespera". Waiting for it to come online…')
       expect(page.get('[data-testid="dismiss-approved-notice"]').attributes('aria-label')).toBe('Close')
 
       const fetchesBeforePoll = nodeFetches
@@ -458,7 +458,7 @@ describe('Devices domain pet toggle and 1-click approval', () => {
       await vi.advanceTimersByTimeAsync(2500)
       await flushPromises()
 
-      expect(page.get('.device-approved-notice').text()).toContain('"Shiloh Desktop" is now online and connected.')
+      expect(page.get('.device-approved-notice').text()).toContain('"Hespera" is now online and connected.')
       expect(page.text()).toContain('Connected for companion controls (local workflow folders not configured yet)')
 
       await vi.advanceTimersByTimeAsync(3999)

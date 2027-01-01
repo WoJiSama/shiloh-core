@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, inject, reactive, ref, watch } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { NAlert, NButton, NCard, NEmpty, NTabs, NTabPane, NTag, useDialog } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
@@ -21,7 +22,8 @@ import {
 } from '../lib/taskCenterApi'
 
 const { data, error, loading, refresh, updatedAt } = useOpsResource(fetchTaskCenter)
-const { locale } = useUiPreferences()
+const { locale, t } = useUiPreferences()
+const route = inject(routeLocationKey, undefined)
 const isEn = computed(() => locale.value === 'en-US')
 const tr = (zh: string, en: string) => (isEn.value ? en : zh)
 const dialog = useDialog()
@@ -29,6 +31,13 @@ const busy = ref(false)
 const actionError = ref('')
 const actionNotice = ref('')
 const tab = ref('tasks')
+const tabs = ['tasks', 'sessions', 'evaluation', 'automation', 'repairs', 'review', 'quota']
+watch([() => route?.query.tab, () => route?.hash ?? ''], ([query, hash]) => {
+  const requested = typeof query === 'string' && query ? query : hash.slice(1)
+  const selected = requested === 'evaluations' ? 'evaluation' : requested
+  tab.value = tabs.includes(selected) ? selected : 'tasks'
+}, { immediate: true })
+const needsTaskCenter = computed(() => ['tasks', 'sessions', 'quota'].includes(tab.value))
 const showArchived = ref(false)
 const statusFilter = ref('all')
 const confirmedModelApprovals = ref(new Set<string>())
@@ -119,7 +128,7 @@ function eligibleForApproval(task: CenterTask) {
         session.workspaceId === task.workspaceId &&
         session.profileId === job.profileId &&
         session.sessionId === job.sessionId &&
-        session.provider === 'codex' &&
+        session.nativeReview !== false &&
         session.nativeVerified === true &&
         (session.modelGrantedUntil ?? 0) > Date.now()
     ) ?? false
@@ -192,9 +201,9 @@ const workspacePolicy = 'git-l2-v1'
     <NAlert v-if="error && data" type="error" :title="tr('刷新失败', 'Refresh failed')">{{ error }}</NAlert>
     <NAlert v-if="actionError" type="error" :title="tr('操作失败', 'Action failed')">{{ actionError }}</NAlert>
     <NAlert v-else-if="actionNotice" type="success" role="status">{{ actionNotice }}</NAlert>
-    <PageState :loading="loading && !data" :error="!data ? error : ''" @retry="refresh">
-      <template v-if="data">
-        <div class="metrics" :aria-label="tr('任务与会话概览', 'Tasks and sessions summary')">
+    <PageState :loading="needsTaskCenter && loading && !data" :error="needsTaskCenter && !data ? error : ''" @retry="refresh">
+      <template v-if="data || !needsTaskCenter">
+        <div v-if="data" class="metrics" :aria-label="tr('任务与会话概览', 'Tasks and sessions summary')">
           <div>
             <span>{{ tr('待审批', 'Pending approval') }}</span><strong>{{ pending }}</strong>
           </div>
@@ -206,7 +215,7 @@ const workspacePolicy = 'git-l2-v1'
           </div>
         </div>
         <NTabs v-model:value="tab" type="line" animated>
-          <NTabPane name="tasks" :tab="tr('任务中心', 'Task Center')">
+          <NTabPane v-if="data" name="tasks" :tab="tr('任务中心', 'Task Center')">
             <section class="results" aria-label="任务中心">
               <div class="toolbar">
                 <p class="muted">{{ tr('按执行状态查找任务，展开查看尝试和证据。', 'Filter tasks by status and expand to inspect attempts and receipts.') }}</p>
@@ -259,7 +268,7 @@ const workspacePolicy = 'git-l2-v1'
                   </details>
                 </template>
                 <div
-                  v-if="task.status === 'pending' && task.approvalId && task.job?.modelEgress"
+                  v-if="data.nativeSessions !== false && task.status === 'pending' && task.approvalId && task.job?.modelEgress"
                   class="actions"
                 >
                   <label>
@@ -272,10 +281,10 @@ const workspacePolicy = 'git-l2-v1'
                     我确认此次执行会向外部模型发送会话内容或提示词
                   </label>
                 </div>
-                <p v-if="task.status === 'pending' && !eligibleForApproval(task)" class="muted">
-                  续接审批需要已核验的本机 Codex 会话和有效的外部模型授权。
+                <p v-if="data.nativeSessions !== false && task.status === 'pending' && !eligibleForApproval(task)" class="muted">
+                  续接审批需要支持此操作的本机会话和有效的外部模型授权。
                 </p>
-                <div class="actions">
+                <div v-if="data.nativeSessions !== false" class="actions">
                   <NButton v-if="task.repairPlan" size="small" @click="tab = 'repairs'">
                     查看有界修复
                   </NButton>
@@ -345,7 +354,7 @@ const workspacePolicy = 'git-l2-v1'
                       </li>
                     </ul>
                     <NButton
-                      v-if="!task.repairPlan && !task.event && !task.branch && task.policyVersion !== workspacePolicy && run.status === 'unknown'"
+                      v-if="data.nativeSessions !== false && !task.repairPlan && !task.event && !task.branch && task.policyVersion !== workspacePolicy && run.status === 'unknown'"
                       size="small"
                       :disabled="busy || loading"
                       @click="
@@ -362,7 +371,7 @@ const workspacePolicy = 'git-l2-v1'
               </NCard>
             </section>
           </NTabPane>
-          <NTabPane name="sessions" :tab="tr('会话中心', 'Sessions')" display-directive="if">
+          <NTabPane v-if="data && data.nativeSessions !== false" name="sessions" :tab="tr('会话中心', 'Sessions')" display-directive="if">
             <section class="results" aria-label="会话中心">
               <NCard size="small" title="发现本机会话">
                 <p class="muted">在已授权的本地导出文件中查找会话。</p>
@@ -415,8 +424,8 @@ const workspacePolicy = 'git-l2-v1'
               />
             </section>
           </NTabPane>
-          <NTabPane name="evaluations" :tab="tr('评测报告', 'Evaluations')" display-directive="if">
-            <EvaluationReport />
+          <NTabPane name="evaluation" :tab="t('tasks.evaluations')" display-directive="if">
+            <EvaluationReport id="evaluation" />
           </NTabPane>
           <NTabPane name="automation" :tab="tr('事件规则', 'Automation')" display-directive="if">
             <AutomationPanel />
@@ -428,7 +437,7 @@ const workspacePolicy = 'git-l2-v1'
             <DevelopmentPanel @change="refresh" />
           </NTabPane>
           <NTabPane name="quota" :tab="tr('额度与档案', 'Quota & Profiles')" display-directive="if">
-            <QuotaStatus v-if="data.quota" :summary="data.quota" />
+            <QuotaStatus v-if="data?.quota" :summary="data.quota" />
             <NEmpty v-else :description="tr('尚无额度记录', 'No quota records yet')" />
           </NTabPane>
         </NTabs>

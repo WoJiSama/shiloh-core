@@ -4,6 +4,7 @@ export interface ConsoleIdentity {
   sessionEpoch:string
   role:'owner'|'member'
   capabilities:string[]
+  taskPermissions?:readonly string[]
   policyRevision:number
   grantGeneration:number
 }

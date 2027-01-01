@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import type { WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowPort, WorkflowRun, WorkflowVerdict } from '../../../../../core/contracts/workflows.js'
+import type { TaskWorkflowProgress } from '../../../../../core/contracts/businessTasks.js'
 import { anchor, curve, firstLaneY, inside, laneWidth, laneX, layoutGraph, nearestPort, returnCurve, sides, size, snapDistance, snapGrid } from './canvasGeometry'
 import type { Point } from './canvasGeometry'
 
-const props = defineProps<{ graph: WorkflowGraph; selected: string; running: boolean; run?: WorkflowRun | undefined; en: boolean; dark: boolean }>()
+const props = defineProps<{ graph: WorkflowGraph; selected: string; running: boolean; run?: WorkflowRun | undefined;
+  taskProgress?: TaskWorkflowProgress | null; en: boolean; dark: boolean }>()
 const emit = defineEmits<{ change: [graph: WorkflowGraph]; select: [id: string]; watch: [nodeId: string]; lane: [id: string]; reorderLane: [id:string, index:number] }>()
 type Attachment = { nodeId: string; port: WorkflowPort }
 type Snap = Attachment & { point: Point }
@@ -37,6 +39,10 @@ const laneHeight = computed(() => Math.max(470, ...cards.value.map(({ box }) => 
 const boxes = computed(() => new Map(cards.value.map(({ node, box }) => [node.id, box])))
 const nodes = computed(() => new Map(props.graph.nodes.map(node => [node.id, node])))
 const steps = computed(() => new Map((props.run?.steps ?? []).filter(step=>!step.childId && !step.resolution).map(step => [step.nodeId, step])))
+const taskActive = computed(() => new Map(props.taskProgress?.lanes.flatMap(lane => lane.active.map(node => [node.nodeId, node.state]))))
+const taskCompleted = computed(() => new Set(props.taskProgress?.lanes.flatMap(lane => lane.completedNodeIds)))
+const taskTraversed = computed(() => new Set(props.taskProgress?.traversedEdgeIds))
+const frozenNode = (id: string) => taskActive.value.has(id) || taskCompleted.value.has(id)
 const port = (side: WorkflowPort['side']): WorkflowPort => ({ side, offset: 0.5 })
 
 function attachments(edge: WorkflowEdge) {
@@ -77,6 +83,7 @@ const edges = computed(() => props.graph.edges.flatMap(edge => {
   return line ? [{ edge, ...line }] : []
 }))
 function taken(edge: WorkflowEdge) {
+  if (props.taskProgress) return taskTraversed.value.has(edge.id)
   if (!props.running) return false
   const step = steps.value.get(edge.from)
   if (step?.state !== 'SUCCEEDED') return false
@@ -140,7 +147,7 @@ function fit() {
 }
 
 async function layout() {
-  if (props.running) return
+  if (props.running || props.taskProgress) return
   emit('change', layoutGraph(props.graph))
   await nextTick()
   fit()
@@ -151,6 +158,8 @@ defineExpose({ fit, layout, zoomIn, zoomOut, cancel })
 
 function begin(event: PointerEvent, gesture: Gesture) {
   if (active || event.button !== 0 || (props.running && gesture.kind !== 'pan')) return
+  if (gesture.kind === 'move' && gesture.nodeId && frozenNode(gesture.nodeId)) return
+  if (gesture.kind === 'wire' && gesture.edge && taskTraversed.value.has(gesture.edge.id)) return
   active = { pointer: event.pointerId, start: screen(event), gesture, moved: false }
   if (gesture.kind === 'pan') grabbed.value = true
 }
@@ -287,6 +296,11 @@ function mode(node: WorkflowNode) {
   return tr('手动触发', 'Manual')
 }
 function state(node: WorkflowNode) {
+  if (props.taskProgress) {
+    const active = taskActive.value.get(node.id)
+    if (active) return active === 'running' ? 'live' : 'wait'
+    if (taskCompleted.value.has(node.id)) return 'done'
+  }
   if (!props.running) return
   const status = steps.value.get(node.id)?.state
   if (status === 'SUCCEEDED') return 'done'
@@ -321,6 +335,7 @@ onBeforeUnmount(() => {
 })
 watch(() => props.graph.id, async () => { cancel(); await nextTick(); fit() })
 watch(() => props.running, cancel)
+watch(() => props.taskProgress, cancel)
 </script>
 
 <template>
@@ -385,7 +400,7 @@ watch(() => props.running, cancel)
       <svg class="overlay" aria-hidden="true">
         <path v-if="draftLine" class="draft" :d="draftLine.path" />
         <circle v-if="draft?.snap" class="snap-ring" :cx="draft.snap.point.x" :cy="draft.snap.point.y" r="12" />
-        <g v-if="selectedEdge && !running && !draft">
+        <g v-if="selectedEdge && !running && !draft && !taskTraversed.has(selectedEdge.edge.id)">
           <circle v-for="endpoint in (['from', 'to'] as const)" :key="endpoint" class="handle" :data-handle="endpoint"
             :cx="(endpoint === 'from' ? selectedEdge.start : selectedEdge.end).x"
             :cy="(endpoint === 'from' ? selectedEdge.start : selectedEdge.end).y" r="8"

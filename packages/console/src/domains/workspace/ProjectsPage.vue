@@ -5,7 +5,7 @@ import { authState } from '../../lib/api'
 import { confirmAction } from '../../lib/confirmDialog'
 import { RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
-import { projectPath, projectTag, type ProjectInventory } from './projects'
+import { projectPath, projectTag, type ProjectInventory, type SlotRecovery } from './projects'
 import '../domain.css'
 
 const { locale, t } = useUiPreferences()
@@ -130,7 +130,24 @@ interface CleanupPreview {
   repositories: { repositoryId: string; head: string; changes: string[]; unpushed: boolean }[]
 }
 const cleanup = shallowRef<CleanupPreview>()
-const archive = ref(true)
+const recovery = shallowRef<SlotRecovery>()
+const recoveryDecision = ref<'reconcile' | 'archive'>()
+const recoveryConfirmed = ref(false)
+const recoverable = (status: string) => [
+  'unknown', 'creating', 'quarantined', 'active', 'initializing', 'merging', 'reviewing', 'reassigning', 'expiring', 'cleaning',
+].includes(status)
+
+function inspectRecovery(slotId: string) {
+  return perform(async () => {
+    const result = await post<SlotRecovery>(projectPath, { action: 'inspectSlotRecovery', slotId })
+    recovery.value = result
+    recoveryDecision.value = undefined
+    recoveryConfirmed.value = false
+    form.kind = 'recovery'
+    dialogOpen.value = true
+    if (!dialog.value?.open) dialog.value?.showModal()
+  })
+}
 
 function closeDialog() {
   if (dialog.value?.open) dialog.value.close()
@@ -191,9 +208,22 @@ function submit() {
         ...(context.taskContext.trim()?{taskContext:lines(context.taskContext)}:{}),
       }}:{})}, [projectTag])
       initialized.value = true
+    } else if (form.kind === 'recovery' && recovery.value) {
+      const { slotId, revision, canReconcile, canArchive } = recovery.value
+      const decision = recoveryDecision.value
+      if (!recoveryConfirmed.value || !decision || (decision === 'archive' ? !canArchive : !canReconcile)) return
+      const result = await post<{ status: string }>(projectPath, {
+        action: 'applySlotRecovery', slotId, revision, decision, confirmed: true,
+      }, [projectTag])
+      resultNotice.value = decision === 'archive' ? t('workspace.recoveryArchived') :
+        t('workspace.recoveryRestored', { status: slotStatus(result.status) })
     } else if (cleanup.value) {
-      const { slotId, token } = cleanup.value
-      await post(projectPath, { action: 'applyCleanup', slotId, token, archive: archive.value }, [projectTag])
+      const { slotId, token, dirty } = cleanup.value
+      const result = await post<{ archive?: string; archiveCreated?: boolean }>(projectPath, {
+        action: 'applyCleanup', slotId, token, archive: dirty,
+      }, [projectTag])
+      resultNotice.value = result.archive && canSeeLocalPaths.value ? t('workspace.cleanupArchivedAt', { path: result.archive }) :
+        result.archive || result.archiveCreated ? t('workspace.cleanupArchived') : t('workspace.cleanupRemoved')
     }
     closeDialog()
   })
@@ -229,7 +259,6 @@ function preview(slotId: string) {
   return perform(async () => {
     const result = await post<CleanupPreview>(projectPath, { action: 'previewCleanup', slotId })
     cleanup.value = result
-    archive.value = true
     form.kind = 'cleanup'
     dialogOpen.value = true
     dialog.value?.showModal()
@@ -239,7 +268,11 @@ function preview(slotId: string) {
 function slotStatus(status:string) {
   const labels:Record<string,string> = {
     idle:say('可用','Available'), dirty:say('包含改动','Has changes'), archived:say('已归档','Archived'),
-    creating:say('正在准备','Preparing'), initializing:say('正在装配','Initializing'), unknown:say('待核实','Unconfirmed'),
+    creating:t('workspace.recoveryCreating'), initializing:say('正在装配','Initializing'),
+    unknown:t('workspace.recoveryUnknown'), quarantined:t('workspace.recoveryQuarantined'),
+    active:say('运行中','Active'), merging:say('正在合并','Merging'), reviewing:say('正在审查','Reviewing'),
+    reassigning:say('正在重新分配','Reassigning'), expiring:say('正在处理过期工作区','Expiring'),
+    cleaning:say('正在清理','Cleaning'),
   }
   return labels[status]??say('正在处理','In progress')
 }
@@ -251,7 +284,14 @@ const dialogTitle = computed(() => ({
   facts:say('提出项目事实','Propose project facts'),
   lesson:say('提出仓库经验','Propose repository lesson'),
   cleanup: say('检查工作树清理范围', 'Review worktree cleanup'),
+  recovery: t('workspace.recoveryTitle'),
 })[form.kind])
+const dialogSubmitText = computed(() => {
+  if (form.kind === 'facts' || form.kind === 'lesson') return say('提交审核', 'Submit for review')
+  if (form.kind === 'recovery') return t('common.confirm')
+  if (form.kind === 'cleanup') return t(cleanup.value?.dirty ? 'workspace.cleanupArchiveConfirm' : 'workspace.cleanupCleanConfirm')
+  return t('common.save')
+})
 </script>
 
 <template>
@@ -292,10 +332,13 @@ const dialogTitle = computed(() => ({
           </div>
           <p v-if="!workspaceSlots.length" class="domain-muted">{{ say('此项目暂无运行工作树。', 'This project has no run worktrees yet.') }}</p>
           <details v-for="slot in workspaceSlots" :key="slot.slotId" class="domain-details">
-            <summary>{{ slot.childId ?? slot.runId }} <span class="domain-badge">{{ slotStatus(slot.status) }}</span></summary>
+            <summary>{{ slot.childId ?? slot.runId }} <span class="domain-badge" :data-tone="recoverable(slot.status) ? 'warn' : undefined">{{ slotStatus(slot.status) }}</span></summary>
             <div class="domain-stack slot-detail">
               <RouterLink class="domain-button" :to="{path:'/tasks',query:{view:'workflows',runId:slot.runId}}">{{ say('查看运行', 'View run') }}</RouterLink>
+              <p v-if="recoverable(slot.status)" class="domain-muted">{{ t('workspace.recoveryHint') }}</p>
+              <p v-if="slot.archivedInPlace" class="domain-muted">{{ t('workspace.recoveryArchived') }}<template v-if="canSeeLocalPaths && slot.root"> · <code class="domain-wrap">{{ slot.root }}</code></template></p>
               <div v-for="repository in slot.repositories" :key="repository.repositoryId" class="domain-wrap">{{ repository.repositoryId }} · {{ repository.branch }}<template v-if="canSeeLocalPaths && repository.root"> · {{ repository.root }}</template></div>
+              <button v-if="canManageWorkspace && recoverable(slot.status)" class="domain-button" type="button" :disabled="busy" @click="inspectRecovery(slot.slotId)">{{ t('workspace.recoveryInspect') }}</button>
               <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status) && !slot.initialized" class="domain-button" type="button" :disabled="busy" @click="initialize(slot.slotId)">{{ say('装配上下文', 'Initialize context') }}</button>
               <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status)" class="domain-button" type="button" :disabled="busy" @click="preview(slot.slotId)">{{ say('预览清理', 'Preview cleanup') }}</button>
             </div>
@@ -404,18 +447,46 @@ const dialogTitle = computed(() => ({
           <label class="domain-field">{{ say('工具经验（每行一条）', 'Tool observations (one per line)') }}<textarea v-model="context.toolMemory" class="domain-input" rows="2" maxlength="2000" /></label>
           <label class="domain-field">{{ say('任务背景（每行一条）', 'Task context (one per line)') }}<textarea v-model="context.taskContext" class="domain-input" rows="2" maxlength="2000" /></label>
         </template>
+        <template v-else-if="form.kind === 'recovery' && recovery">
+          <p>{{ t('workspace.recoveryRun', { run: recovery.runId }) }} · {{ slotStatus(recovery.status) }}</p>
+          <p v-if="canSeeLocalPaths && recovery.root" class="domain-wrap"><code>{{ recovery.root }}</code></p>
+          <p>{{ t(recovery.dirty === null ? 'workspace.recoveryIncomplete' : recovery.dirty ? 'workspace.recoveryDirty' : 'workspace.recoveryClean') }}</p>
+          <ul v-if="recovery.issues.length" class="cleanup-files">
+            <li v-for="issue in recovery.issues" :key="issue">{{ t(`workspace.recoveryIssue.${issue}`) }}</li>
+          </ul>
+          <div v-for="repository in recovery.repositories" :key="repository.repositoryId" class="domain-stack">
+            <strong>{{ repository.repositoryId }}<template v-if="repository.head"> · <code>{{ repository.head.slice(0, 12) }}</code></template></strong>
+            <p v-if="repository.issue">{{ t(`workspace.recoveryIssue.${repository.issue}`) }}</p>
+            <template v-else>
+              <p>{{ t('workspace.recoveryChanges', { count: repository.changeCount ?? 0 }) }}</p>
+              <p v-if="repository.unpushed">{{ t('workspace.recoveryUnpushed') }}</p>
+              <ul v-if="repository.changes?.length" class="cleanup-files"><li v-for="change in repository.changes" :key="change"><code>{{ change }}</code></li></ul>
+            </template>
+          </div>
+          <p v-if="recovery.fileCount">{{ t('workspace.recoveryExtraFiles', { count: recovery.fileCount }) }}</p>
+          <ul v-if="recovery.files.length" class="cleanup-files"><li v-for="file in recovery.files" :key="file"><code>{{ file }}</code></li></ul>
+          <p v-if="!recovery.canReconcile && !recovery.canArchive" class="domain-muted">{{ t('workspace.recoveryBlocked') }}</p>
+          <fieldset v-else class="domain-stack">
+            <legend>{{ t('workspace.recoveryAction') }}</legend>
+            <label v-if="recovery.canReconcile"><input v-model="recoveryDecision" type="radio" value="reconcile" @change="recoveryConfirmed = false" /> {{ t('workspace.recoveryReconcile') }}</label>
+            <label v-if="recovery.canArchive"><input v-model="recoveryDecision" type="radio" value="archive" @change="recoveryConfirmed = false" /> {{ t('workspace.recoveryArchive') }}</label>
+            <p v-if="recoveryDecision" class="domain-muted">{{ t(recoveryDecision === 'archive' ? 'workspace.recoveryArchiveHint' : 'workspace.recoveryReconcileHint') }}</p>
+            <label v-if="recoveryDecision"><input v-model="recoveryConfirmed" type="checkbox" /> {{ t('workspace.recoveryConfirm') }}</label>
+          </fieldset>
+        </template>
         <template v-else-if="cleanup">
-          <p>{{ cleanup.dirty ? say('工作树存在未提交的改动。', 'The worktree has uncommitted changes.') : say('工作树没有未提交的改动。', 'The worktree has no uncommitted changes.') }}</p>
+          <p>{{ t(cleanup.dirty ? 'workspace.recoveryDirty' : 'workspace.recoveryClean') }}</p>
           <div v-for="repository in cleanup.repositories" :key="repository.repositoryId" class="domain-stack">
             <strong>{{ repository.repositoryId }}</strong>
             <span v-if="repository.unpushed">{{ say('包含尚未合并的提交', 'Includes commits outside the base') }}</span>
             <ul v-if="repository.changes.length" class="cleanup-files"><li v-for="file in repository.changes" :key="file">{{ file }}</li></ul>
           </div>
           <ul v-if="cleanup.files.length" class="cleanup-files"><li v-for="file in cleanup.files" :key="file">{{ file }}</li></ul>
-          <label><input v-model="archive" type="checkbox" :disabled="cleanup.dirty" /> {{ say('归档后清理', 'Archive before cleanup') }}</label>
+          <p class="domain-muted">{{ t(cleanup.dirty ? 'workspace.cleanupArchiveHint' : 'workspace.cleanupCleanHint') }}</p>
         </template>
         <div class="domain-actions">
-          <button class="domain-button" data-tone="brand" type="submit" data-testid="project-submit" :disabled="busy || form.kind === 'workspace' && !form.repositoryIds.length">{{ form.kind==='facts' || form.kind==='lesson' ? say('提交审核','Submit for review') : t(cleanup ? 'common.confirm' : 'common.save') }}</button>
+          <button v-if="form.kind === 'recovery' && recovery" class="domain-button" type="button" :disabled="busy" @click="inspectRecovery(recovery.slotId)">{{ t('common.refresh') }}</button>
+          <button class="domain-button" data-tone="brand" type="submit" data-testid="project-submit" :disabled="busy || form.kind === 'workspace' && !form.repositoryIds.length || form.kind === 'recovery' && !recoveryConfirmed">{{ dialogSubmitText }}</button>
           <button class="domain-button" type="button" @click="closeDialog">{{ t('common.cancel') }}</button>
         </div>
       </form>

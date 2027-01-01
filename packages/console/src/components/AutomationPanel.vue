@@ -3,7 +3,7 @@ import {ref} from 'vue'
 import {NButton,NCard,NEmpty,NAlert,useDialog} from 'naive-ui'
 import {api} from '../lib/api'
 import {useOpsResource} from '../lib/operations'
-type Rule={id:string;repositoryId:string;targetRef:string;workspaceId:string;version:string;approved:boolean;
+type Rule={id:string;repositoryId:string;targetRef:string;workspaceId:string;version:string;approved:boolean;needsReapproval?:boolean;
  source:{kind:string;events?:string[];hosts?:string[];trustedProxies?:string[];expression?:string;timezone?:string;missed?:string;retrigger?:string}}
 type Report={rules:Rule[];records:{receivedAt:number;result:string;metadata:{ruleId:string;event:string;taskId:string;sha?:string}}[]}
 const path='/api/automation'
@@ -31,7 +31,8 @@ function change(rule:Rule){
  <p>仓库 {{rule.repositoryId}} · {{rule.targetRef}} · {{rule.workspaceId}}</p>
  <p v-if="rule.source.kind==='cron'">{{rule.source.expression}} · {{rule.source.timezone}} · 错过 {{rule.source.missed}} · 重触发 {{rule.source.retrigger}} · 单实例</p>
  <p v-else>{{rule.source.hosts?.join('、')}} · /hooks/{{rule.id}} · {{rule.source.events?.join('、')}}</p>
- <NButton :disabled="loading" @click="change(rule)">{{rule.approved?'停用':'授权只读分析'}}</NButton>
+ <p v-if="rule.needsReapproval">版本已变更，需重新确认</p>
+ <NButton :disabled="loading" @click="change(rule)">{{rule.needsReapproval?'重新确认':rule.approved?'停用':'授权只读分析'}}</NButton>
  </NCard>
  <h3 v-if="data?.records.length">投递记录 · 验收另行核对</h3>
  <article v-for="(r,i) in data?.records" :key="i">

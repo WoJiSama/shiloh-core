@@ -59,7 +59,7 @@ const statusLabels = {
 const platformLabels: Record<string, string> = { windows: 'Windows', macos: 'macOS', linux: 'Linux' }
 const defaultReleaseBase = 'https://github.com/WoJiSama/shiloh-core/releases/latest/download'
 const releasesPageUrl = 'https://github.com/WoJiSama/shiloh-core/releases/latest'
-const macFixCommand = 'xattr -cr "/Applications/Shiloh Desktop.app"'
+const macFixCommand = 'open "x-apple.systempreferences:com.apple.preference.security"'
 
 const downloadBaseUrl = computed(() => enrollment.value?.desktopDownloadBaseUrl || defaultReleaseBase)
 const downloadTargets = computed(() => [

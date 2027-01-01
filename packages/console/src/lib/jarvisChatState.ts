@@ -6,7 +6,9 @@ import type {
   JarvisApprovalReceipt,
   JarvisChatAttachment,
   JarvisChatAttachmentDto,
+  JarvisChatInput,
   JarvisChatMessageDto,
+  JarvisChatTurnStatus,
   JarvisSessionSummary,
   KernelTurnClassification,
   PendingApprovalSummary
@@ -61,11 +63,29 @@ export interface DraftAttachment {
   reading?: boolean
 }
 
+export interface TurnRecovery {
+  input: JarvisChatInput & { clientTurnId: string }
+  user: TimelineMessage
+  status?: JarvisChatTurnStatus
+  checking?: boolean
+  note?: string
+}
+
+export function rebindChatTurn<T extends JarvisChatInput>(
+  input: T,
+  binding: { personaId: string; revision: number } | undefined
+): T {
+  if (!binding || binding.revision < (input.revision ?? 0) ||
+      (binding.revision === input.revision && binding.personaId === input.personaId)) return input
+  return { ...input, personaId: binding.personaId, revision: binding.revision }
+}
+
 export interface SessionView {
   draft: string
   files: DraftAttachment[]
   history: TimelineMessage[]
   live: TimelineMessage[]
+  recovery?: TurnRecovery
   loading: boolean
   loadingOlder: boolean
   initialized: boolean

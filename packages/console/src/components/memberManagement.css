@@ -1,0 +1,9 @@
+﻿.management-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+.management-fields > legend { margin-bottom: 10px; font-weight: 600; }
+.management-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--sh-border); border-radius: 8px; }
+.management-options > legend { padding: 0 4px; font-weight: 600; }
+.management-options label, .management-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.management-options input, .management-check input { accent-color: var(--sh-brand); }
+.management-list { list-style: none; margin: 0; padding: 0; }
+.management-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 0; }
+.management-row + .management-row { border-top: 1px solid var(--sh-border); }

@@ -1,4 +1,4 @@
-import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import HubEnrollmentPanel from '../components/HubEnrollmentPanel.vue'
 import type { EnrollmentInvite, EnrollmentSnapshot } from './enrollmentApi'
@@ -58,7 +58,7 @@ function setup() {
     throw new Error('Unexpected path')
   })
   vi.stubGlobal('fetch', requests)
-  const wrapper = mount(HubEnrollmentPanel, { attachTo: document.body })
+  const wrapper = mount(HubEnrollmentPanel, { attachTo: document.body, global: { stubs: { RouterLink: RouterLinkStub } } })
   const click = (label: string) => {
     const button = wrapper.findAll('button').find((item) => item.text() === label)
     if (!button) throw new Error(`Missing button ${label}`)

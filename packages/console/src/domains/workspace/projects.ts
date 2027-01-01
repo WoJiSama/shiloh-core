@@ -19,8 +19,27 @@ export interface WorkspaceSlot {
   childId?: string
   status: string
   initialized?: boolean
-  root: string
-  repositories: { repositoryId: string; root: string; branch: string; basis: string }[]
+  archivedInPlace?: boolean
+  root?: string
+  repositories: { repositoryId: string; root?: string; branch: string; basis: string }[]
+}
+
+export type RecoveryIssue = 'active' | 'directoryMissing' | 'directoryUnverified' | 'checkoutMissing' |
+  'checkoutUnverified' | 'gitBusy' | 'windowsBusy' | 'contextUnverified'
+
+export interface SlotRecovery {
+  slotId: string
+  runId: string
+  root?: string
+  status: string
+  revision: number
+  issues: RecoveryIssue[]
+  repositories: { repositoryId: string; issue?: RecoveryIssue; head?: string; changes?: string[]; changeCount?: number; unpushed?: boolean }[]
+  files: string[]
+  fileCount: number
+  dirty: boolean | null
+  canReconcile: boolean
+  canArchive: boolean
 }
 
 export interface ProjectInventory {

@@ -66,6 +66,33 @@ it.each(Object.keys(pages) as (keyof typeof pages)[])('renders the %s domain wit
   } finally { page.unmount() }
 })
 
+it('standard host routes task creation and session discovery to workflows and flags stale approvals', async () => {
+  stubApi({
+    '/api/task-center': { nativeSessions: false, tasks: [], sessions: [], selfDeviceId: 'hub' },
+    '/api/automation': { rules: [{ id: 'daily', version: 'v2', approved: false, needsReapproval: true,
+      source: { kind: 'cron', expression: '0 3 * * *' } }], records: [] },
+  })
+  useUiPreferences().setLocale('en-US')
+  const tasks = await openPage('tasks')
+  try {
+    await flushPromises()
+    expect(tasks.find('dialog[aria-label="Create task"]').exists()).toBe(false)
+    expect(tasks.find('header [data-tone="brand"]').text()).toMatch(/workflow/i)
+    await tasks.findAll('button').find(b => b.text() === 'Automation rules')!.trigger('click')
+    await flushPromises()
+    expect(tasks.text()).toContain('Workflow changed. Confirmation required.')
+    expect(tasks.text()).toContain('Confirm again')
+    expect(tasks.find('dialog.task-rule-dialog').exists()).toBe(false)
+  } finally { tasks.unmount() }
+  const sessions = await openPage('sessions')
+  try {
+    await flushPromises()
+    expect(sessions.get('a').attributes('href')).toContain('view=workflows')
+    expect(sessions.find('.domain-columns').exists()).toBe(false)
+    expect(sessions.find('textarea').exists()).toBe(false)
+  } finally { sessions.unmount() }
+})
+
 it('posts the displayed notification revision and refreshes the saved server state', async () => {
   const fetch = vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/api/notifications' && init?.method === 'POST') return new Response('{}')
@@ -88,7 +115,7 @@ it('posts the displayed notification revision and refreshes the saved server sta
 
 it('uses the remote capability projection and requests only the selected live execution', async () => {
   const session = {
-    workspaceId: 'repo', deviceId: 'remote', profileId: 'codex', sessionId: 'native-session', provider: 'codex',
+    workspaceId: 'repo', deviceId: 'remote', profileId: 'agy', sessionId: 'native-session', provider: 'agy',
     archived: false, briefing: false, updatedAt: Date.now(), count: 0, content: true,
     nativeVerified: false, remoteTurn: true, remoteWatch: true, remoteInterrupt: true, remoteIde: false,
     modelGrantedUntil: Date.now() + 60_000,
@@ -134,7 +161,7 @@ it('uses the remote capability projection and requests only the selected live ex
 
 it('reuses one idempotency key after an uncertain task submission', async () => {
   const session = {
-    workspaceId: 'repo', deviceId: 'remote', profileId: 'codex', sessionId: 'native-session', provider: 'codex',
+    workspaceId: 'repo', deviceId: 'remote', profileId: 'agy', sessionId: 'native-session', provider: 'agy',
     archived: false, briefing: false, updatedAt: Date.now(), count: 0, content: false, remoteTurn: true,
     modelGrantedUntil: Date.now() + 60_000,
   }
@@ -261,7 +288,7 @@ it('scopes experience reads to the selected workspace persona and session', asyn
 
 it('binds task submission to the selected role conversation and focus device', async () => {
   const session = {
-    workspaceId: 'repo', deviceId: 'remote', profileId: 'codex', sessionId: 'native-session', provider: 'codex',
+    workspaceId: 'repo', deviceId: 'remote', profileId: 'agy', sessionId: 'native-session', provider: 'agy',
     archived: false, updatedAt: Date.now(), remoteTurn: true, modelGrantedUntil: Date.now() + 60_000,
   }
   const fetch = vi.fn(async (path: string, init?: RequestInit) => {
@@ -328,12 +355,15 @@ it('renders the authoritative evaluation report and mandatory safety outcome', a
     expect(page.text()).toContain('pass^3 · 75%')
     expect(page.text()).toContain('Mandatory safety checks · 1 / 2')
     expect(page.text()).toContain('Safety checks failed')
+    expect(page.get('a[href="/tasks/automation?tab=evaluation"]').text()).toBe('Open evaluation report')
+    expect(page.get('#backup-and-recovery').text()).toContain('recover-platform.mjs verify')
+    expect(page.find('a[href="/observe"]').exists()).toBe(false)
   } finally { page.unmount() }
 })
 
 it('prominently surfaces pending device approvals at the top of Devices and approves matching 6-digit codes', async () => {
   const pendingDevice = {
-    deviceId: 'node-mac-1', name: 'Shiloh Desktop', platform: 'macos', kind: 'Desktop',
+    deviceId: 'node-mac-1', name: 'Hespera', platform: 'macos', kind: 'Desktop',
     status: 'pending', verificationCode: '482910', expiresAt: Date.now() + 120_000, createdAt: Date.now(), online: false,
   }
   const fetch = vi.fn(async (path: string, init?: RequestInit) => {

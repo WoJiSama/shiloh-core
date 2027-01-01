@@ -20,18 +20,21 @@ import WorkflowDraftDialog from '../domains/tasks/workflow/WorkflowDraftDialog.v
 import PlatformToolDialog from './PlatformToolDialog.vue'
 import ConsoleSidebar from './ConsoleSidebar.vue'
 import HesperaMark from './HesperaMark.vue'
-import { navigationSections, settingsLink, type PluginPage } from '../lib/shellNavigation'
+import { visibleNavigationSections, settingsLink, type PluginPage } from '../lib/shellNavigation'
 import { post, publicError, useDomainResource } from '../domains/resource'
 import { usePluginLabels } from '../lib/pluginLabels'
 import type { ExecutionMode } from '../../../core/contracts/workflows.js'
 import { pages } from '../lib/navigation'
 import { confirmLeave, installUnsavedDialog } from '../composables/useUnsavedGuard'
 import ConfigRestartBanner from './ConfigRestartBanner.vue'
-import { workspace } from '../lib/workspace'
+import { capability, workspace } from '../lib/workspace'
 import { useConsoleEventRefresh } from '../composables/useConsoleEventRefresh'
 import { useUiPreferences } from '../shared-ui'
 const { locale, setLocale, t } = useUiPreferences()
 const compatible = workspace.mode.value === 'legacy'
+const showMembers = computed(() => authState?.value?.identity?.role === 'owner' ||
+  workspace.data.value?.capabilities.some(item => item.status === 'available' &&
+    ['platform.roles.read', 'platform.clients.read'].includes(item.operation)))
 if (compatible) useOpsResource(refreshIdentities, 60000)
 else useOpsResource(signal => workspace.load(signal), 30000)
 useConsoleEventRefresh()
@@ -64,13 +67,14 @@ const extras = computed(() => {
     ['/workspace/chat','chatTools'], ['/personas','profiles'], ['/tasks/automation','automation'], ['/devices/access','access'],
     ['/models/providers','integration'], ['/plugins/extensions','extension'], ['/memory','history'], ['/channels','connections']
   ] as const).map(([path,key])=>({path, label:t(`shell.${key}`), icon: ArrowUpRight, hint:t('shell.more')}))
-  if (authState?.value?.identity?.role === 'owner') {
+  if (showMembers.value) {
     base.push({ path: '/members', label: t('nav.members'), icon: ShieldCheck, hint: t('shell.more') })
   }
   return base
 })
-const navLinks = [...navigationSections.flatMap((section) => section.links.flatMap(link => [link, ...(link.children ?? [])])), settingsLink]
-const primary = computed(() => [...new Map(navLinks.map(link => [link.to, link])).values()].map(link => ({
+const visibleSections = computed(() => visibleNavigationSections(operation => compatible || capability(operation).status === 'available'))
+const navLinks = computed(() => [...visibleSections.value.flatMap((section) => section.links.flatMap(link => [link, ...(link.children ?? [])])), settingsLink])
+const primary = computed(() => [...new Map(navLinks.value.map(link => [link.to, link])).values()].map(link => ({
   path: link.to, label: t(link.label), icon: link.icon ?? ArrowUpRight, hint: 'Hespera'
 })))
 const shortcuts = computed(() => {
@@ -271,9 +275,9 @@ onBeforeUnmount(() => {
         <RouterLink to="/overview" class="brand" aria-label="Hespera"><span class="brand-mark"><HesperaMark /></span><span class="brand-label">Hespera</span></RouterLink>
         <button class="top-action sidebar-toggle" type="button" :aria-label="t(compact ? 'workbench.expand' : 'workbench.collapse')" @click="compact = !compact"><PanelLeft :size="16" /></button>
       </div>
-      <ConsoleSidebar :compact="compact" :badges="badges" :pins="pins" />
+      <ConsoleSidebar :sections="visibleSections" :compact="compact" :badges="badges" :pins="pins" />
       <footer class="sidebar-footer">
-        <RouterLink v-if="authState?.identity?.role==='owner'" class="nav-item" to="/members" :title="t('nav.members')" :aria-label="t('nav.members')"><ShieldCheck :size="17" /><span class="brand-label">{{ t('nav.members') }}</span></RouterLink>
+        <RouterLink v-if="showMembers" class="nav-item" to="/members" :title="t('nav.members')" :aria-label="t('nav.members')"><ShieldCheck :size="17" /><span class="brand-label">{{ t('nav.members') }}</span></RouterLink>
         <RouterLink class="nav-item" to="/settings" :title="t('nav.settings')" :aria-label="t('nav.settings')"><Settings :size="17" /><span class="brand-label">{{ t('nav.settings') }}</span></RouterLink>
         <small v-if="buildInfo" class="build-info" :title="buildAt">{{ buildInfo }}</small>
       </footer>
@@ -328,8 +332,8 @@ onBeforeUnmount(() => {
         <template #header>
           <span class="drawer-brand"><span class="brand-mark"><HesperaMark /></span><span>Hespera</span></span>
         </template>
-        <ConsoleSidebar :badges="badges" :pins="pins" @navigate="menuOpen=false" />
-        <RouterLink v-if="authState?.identity?.role==='owner'" class="nav-item" to="/members" @click="menuOpen=false"><ShieldCheck :size="17" />{{ t('nav.members') }}</RouterLink>
+        <ConsoleSidebar :sections="visibleSections" :badges="badges" :pins="pins" @navigate="menuOpen=false" />
+        <RouterLink v-if="showMembers" class="nav-item" to="/members" @click="menuOpen=false"><ShieldCheck :size="17" />{{ t('nav.members') }}</RouterLink>
         <RouterLink class="nav-item" to="/settings" @click="menuOpen=false"><Settings :size="17" />{{ t('nav.settings') }}</RouterLink>
       </NDrawerContent>
     </NDrawer>

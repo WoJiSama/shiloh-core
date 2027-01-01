@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { Link, UserPlus } from 'lucide-vue-next'
 import { publicError } from '../domains/resource'
-import { ApiError } from '../lib/api'
+import { ApiError, authState } from '../lib/api'
+import { workspace } from '../lib/workspace'
+import { confirmAction } from '../lib/confirmDialog'
+import BusinessRoleManagement from './BusinessRoleManagement.vue'
+import ExternalClientManagement from './ExternalClientManagement.vue'
 import { copyText } from '../lib/copyText'
 import {
   changePlatformUser, fetchPlatformUsers, invitePlatformUser, memberInviteLink, validInviteCode, validPassword,
@@ -13,10 +17,23 @@ import '../domains/domain.css'
 
 type Editor = { kind: 'create' } | { kind: 'edit' | 'reset'; user: PlatformUser }
 type FormError = 'auth.usernameInvalid' | 'auth.usernameTaken' | 'auth.passwordInvalid' | 'auth.passwordMismatch' | 'members.lastOwner'
-type Feedback = 'members.created' | 'members.saved' | 'members.passwordReset' | 'members.changed'
+type Feedback = 'members.created' | 'members.saved' | 'members.passwordReset' | 'members.changed' | 'members.deleted'
 
 const emit = defineEmits<{ changed: [] }>()
 const { locale, t } = useUiPreferences()
+const canManageUsers = computed(() => authState.value ? authState.value.identity?.role === 'owner' : true)
+const canManageRoles = computed(() => workspace.data.value?.capabilities.some(item =>
+  item.operation === 'platform.roles.read' && item.status === 'available') === true)
+const canManageClients = computed(() => workspace.data.value?.capabilities.some(item =>
+  item.operation === 'platform.clients.read' && item.status === 'available') === true)
+type ManagementPage = 'users' | 'roles' | 'clients'
+const pages = computed(() => ([
+  { id: 'users', label: 'members.list', available: canManageUsers.value },
+  { id: 'roles', label: 'members.businessRoles', available: canManageRoles.value },
+  { id: 'clients', label: 'members.externalClients', available: canManageClients.value },
+] as const).filter(page => page.available))
+const selectedPage = ref<ManagementPage>('users')
+const page = computed(() => pages.value.find(item => item.id === selectedPage.value)?.id ?? pages.value[0]?.id)
 const capabilities = {
   'personal.devices': 'members.cap.personalDevices',
   'personal.models': 'members.cap.personalModels',
@@ -55,6 +72,7 @@ let mutation: AbortController | undefined
 let inviteTimer: ReturnType<typeof setTimeout> | undefined
 
 async function refresh() {
+  if (page.value !== 'users') return
   query?.abort()
   const request = new AbortController()
   query = request
@@ -108,6 +126,10 @@ function clearRequests() {
   closeEditor()
 }
 
+watch(page, current => {
+  clearRequests()
+  if (current === 'users') void refresh()
+})
 onMounted(refresh)
 onActivated(() => { if (!query || query.signal.aborted) void refresh() })
 onDeactivated(clearRequests)
@@ -148,6 +170,28 @@ async function copyInvitation(text: string) {
   const current = invite.value
   const copied = await copyText(text)
   if (invite.value === current) copyFeedback.value = copied ? 'members.copied' : 'members.copyFailed'
+}
+
+function canDelete(user: PlatformUser) {
+  return user.userId !== directory.value?.rootUserId && user.userId !== authState.value?.identity?.userId &&
+    (user.role !== 'owner' || user.disabled ||
+      directory.value?.users.some(other => other.userId !== user.userId && other.role === 'owner' && !other.disabled))
+}
+
+function deleteMember(user: PlatformUser) {
+  if (!canDelete(user)) return
+  closeEditor()
+  hideInvite()
+  return perform(async signal => {
+    const confirmed = await confirmAction({ message: t('members.deleteConfirm', { username: user.username }), danger: true,
+      confirmText: t('members.delete'), cancelText: t('common.cancel') })
+    if (!confirmed || signal.aborted) return
+    await changePlatformUser({ action: 'delete', userId: user.userId, expectedRevision: user.revision }, signal)
+    if (signal.aborted) return
+    feedback.value = 'members.deleted'
+    await refresh()
+    if (!signal.aborted) emit('changed')
+  })
 }
 
 function saveEditor() {
@@ -193,10 +237,10 @@ function saveEditor() {
 </script>
 
 <template>
-  <section class="domain" :aria-busy="loading || busy">
+  <section class="domain" :aria-busy="page === 'users' && (loading || busy)">
     <header class="domain-header">
       <h1>{{ t('members.title') }}</h1>
-      <div class="domain-actions">
+      <div v-if="page === 'users'" class="domain-actions">
         <button type="button" class="domain-button" :disabled="loading || busy || !directory" @click="openEditor({ kind: 'create' })">
           <UserPlus :size="16" aria-hidden="true" />{{ t('members.create') }}
         </button>
@@ -205,121 +249,135 @@ function saveEditor() {
         </button>
       </div>
     </header>
+    <nav v-if="pages.length > 1" class="domain-actions" :aria-label="t('members.title')">
+      <button v-for="item in pages" :key="item.id" class="domain-button" type="button"
+        :aria-pressed="page === item.id" :data-tone="page === item.id ? 'brand' : undefined" @click="selectedPage = item.id">
+        {{ t(item.label) }}
+      </button>
+    </nav>
 
-    <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
-    <p v-if="feedback" class="domain-muted" role="status">{{ t(feedback) }}</p>
+    <BusinessRoleManagement v-if="page === 'roles'" @changed="emit('changed')" />
+    <ExternalClientManagement v-else-if="page === 'clients'" />
+    <template v-else-if="page === 'users'">
+      <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+      <p v-if="feedback" class="domain-muted" role="status">{{ t(feedback) }}</p>
 
-    <article v-if="invite" class="sh-card domain-section">
-      <div class="domain-row domain-split">
-        <h2>{{ t('members.invitation') }}</h2>
-        <button type="button" class="domain-button" @click="hideInvite">{{ t('common.close') }}</button>
-      </div>
-      <p class="domain-muted">{{ t('members.expires', { time: formatDate(locale, invite.expiresMs) }) }}</p>
-      <div class="invite-field">
-        <label class="domain-field">{{ t('members.inviteCode') }}
-          <input :value="invite.code" class="domain-input" autocomplete="off" readonly />
-        </label>
-        <button type="button" class="domain-button" @click="copyInvitation(invite.code)">{{ t('members.copyCode') }}</button>
-      </div>
-      <div class="invite-field">
-        <label class="domain-field">{{ t('members.inviteLink') }}
-          <input :value="inviteUrl" class="domain-input" autocomplete="off" readonly />
-        </label>
-        <button type="button" class="domain-button" @click="copyInvitation(inviteUrl)">{{ t('members.copyLink') }}</button>
-      </div>
-      <p v-if="copyFeedback" class="domain-muted" role="status">{{ t(copyFeedback) }}</p>
-    </article>
-
-    <article v-if="editor" class="sh-card domain-section">
-      <h2 v-if="editor.kind === 'edit'">{{ t('members.editFor', { username: editor.user.username }) }}</h2>
-      <h2 v-else-if="editor.kind === 'reset'">{{ t('members.resetFor', { username: editor.user.username }) }}</h2>
-      <h2 v-else>{{ t('members.create') }}</h2>
-      <form ref="editorForm" class="domain-stack" @submit.prevent="saveEditor">
-        <fieldset :disabled="busy || loading" class="member-fields">
-          <label v-if="editor.kind === 'create'" class="domain-field">{{ t('auth.username') }}
-            <input v-model="form.username" class="domain-input" autocomplete="off" maxlength="32" required />
+      <article v-if="invite" class="sh-card domain-section">
+        <div class="domain-row domain-split">
+          <h2>{{ t('members.invitation') }}</h2>
+          <button type="button" class="domain-button" @click="hideInvite">{{ t('common.close') }}</button>
+        </div>
+        <p class="domain-muted">{{ t('members.expires', { time: formatDate(locale, invite.expiresMs) }) }}</p>
+        <div class="invite-field">
+          <label class="domain-field">{{ t('members.inviteCode') }}
+            <input :value="invite.code" class="domain-input" autocomplete="off" readonly />
           </label>
-          <template v-if="editor.kind !== 'edit'">
-            <label class="domain-field">{{ t(editor.kind === 'reset' ? 'members.newPassword' : 'auth.password') }}
-              <input v-model="form.password" class="domain-input" type="password" autocomplete="new-password" maxlength="1024" required />
+          <button type="button" class="domain-button" @click="copyInvitation(invite.code)">{{ t('members.copyCode') }}</button>
+        </div>
+        <div class="invite-field">
+          <label class="domain-field">{{ t('members.inviteLink') }}
+            <input :value="inviteUrl" class="domain-input" autocomplete="off" readonly />
+          </label>
+          <button type="button" class="domain-button" @click="copyInvitation(inviteUrl)">{{ t('members.copyLink') }}</button>
+        </div>
+        <p v-if="copyFeedback" class="domain-muted" role="status">{{ t(copyFeedback) }}</p>
+      </article>
+
+      <article v-if="editor" class="sh-card domain-section">
+        <h2 v-if="editor.kind === 'edit'">{{ t('members.editFor', { username: editor.user.username }) }}</h2>
+        <h2 v-else-if="editor.kind === 'reset'">{{ t('members.resetFor', { username: editor.user.username }) }}</h2>
+        <h2 v-else>{{ t('members.create') }}</h2>
+        <form ref="editorForm" class="domain-stack" @submit.prevent="saveEditor">
+          <fieldset :disabled="busy || loading" class="member-fields">
+            <label v-if="editor.kind === 'create'" class="domain-field">{{ t('auth.username') }}
+              <input v-model="form.username" class="domain-input" autocomplete="off" maxlength="32" required />
             </label>
-            <label class="domain-field">{{ t('auth.repeatPassword') }}
-              <input v-model="form.repeat" class="domain-input" type="password" autocomplete="new-password" maxlength="1024" required />
-            </label>
-          </template>
-          <template v-else>
-            <label class="domain-field">{{ t('members.role') }}
-              <select v-model="form.role" class="domain-input" :disabled="lastActiveOwner">
-                <option value="owner">{{ t('members.owner') }}</option>
-                <option value="member">{{ t('members.member') }}</option>
-              </select>
-            </label>
-            <label class="member-check"><input v-model="form.disabled" type="checkbox" :disabled="lastActiveOwner" />{{ t('members.disable') }}</label>
-            <p v-if="lastActiveOwner" class="domain-muted">{{ t('members.lastOwner') }}</p>
-            <fieldset class="permission-group">
-              <legend>{{ t('members.capabilities') }}</legend>
-              <div class="permission-options">
-                <label v-for="(label, capability) in capabilities" :key="capability" class="member-check">
-                  <input v-model="form.capabilities" type="checkbox" :value="capability" />{{ t(label) }}
-                </label>
-              </div>
-            </fieldset>
-            <fieldset class="permission-group">
-              <legend>{{ t('members.devices') }}</legend>
-              <p v-if="Object.keys(form.deviceAcl).length === 0" class="domain-muted">{{ t('members.noDevices') }}</p>
-              <fieldset v-for="(_, deviceId) in form.deviceAcl" :key="deviceId" class="device-permissions">
-                <legend class="domain-wrap">{{ deviceId }}</legend>
-                <div class="domain-actions">
-                  <label v-for="(label, permission) in devicePermissions" :key="permission" class="member-check">
-                    <input v-model="form.deviceAcl[deviceId]" type="checkbox" :value="permission" />{{ t(label) }}
+            <template v-if="editor.kind !== 'edit'">
+              <label class="domain-field">{{ t(editor.kind === 'reset' ? 'members.newPassword' : 'auth.password') }}
+                <input v-model="form.password" class="domain-input" type="password" autocomplete="new-password" maxlength="1024" required />
+              </label>
+              <label class="domain-field">{{ t('auth.repeatPassword') }}
+                <input v-model="form.repeat" class="domain-input" type="password" autocomplete="new-password" maxlength="1024" required />
+              </label>
+            </template>
+            <template v-else>
+              <label class="domain-field">{{ t('members.role') }}
+                <select v-model="form.role" class="domain-input" :disabled="lastActiveOwner">
+                  <option value="owner">{{ t('members.owner') }}</option>
+                  <option value="member">{{ t('members.member') }}</option>
+                </select>
+              </label>
+              <label class="member-check"><input v-model="form.disabled" type="checkbox" :disabled="lastActiveOwner" />{{ t('members.disable') }}</label>
+              <p v-if="lastActiveOwner" class="domain-muted">{{ t('members.lastOwner') }}</p>
+              <fieldset class="permission-group">
+                <legend>{{ t('members.capabilities') }}</legend>
+                <div class="permission-options">
+                  <label v-for="(label, capability) in capabilities" :key="capability" class="member-check">
+                    <input v-model="form.capabilities" type="checkbox" :value="capability" />{{ t(label) }}
                   </label>
                 </div>
               </fieldset>
-            </fieldset>
-          </template>
-        </fieldset>
-        <p v-if="formError" class="domain-error" role="alert">{{ t(formError) }}</p>
-        <div class="domain-actions">
-          <button type="submit" class="domain-button" data-tone="brand" :disabled="loading || busy">
-            {{ t(editor.kind === 'create' ? 'members.create' : editor.kind === 'reset' ? 'members.reset' : 'common.save') }}
-          </button>
-          <button type="button" class="domain-button" :disabled="busy" @click="closeEditor">{{ t('common.cancel') }}</button>
-        </div>
-      </form>
-    </article>
+              <fieldset class="permission-group">
+                <legend>{{ t('members.devices') }}</legend>
+                <p v-if="Object.keys(form.deviceAcl).length === 0" class="domain-muted">{{ t('members.noDevices') }}</p>
+                <fieldset v-for="(_, deviceId) in form.deviceAcl" :key="deviceId" class="device-permissions">
+                  <legend class="domain-wrap">{{ deviceId }}</legend>
+                  <div class="domain-actions">
+                    <label v-for="(label, permission) in devicePermissions" :key="permission" class="member-check">
+                      <input v-model="form.deviceAcl[deviceId]" type="checkbox" :value="permission" />{{ t(label) }}
+                    </label>
+                  </div>
+                </fieldset>
+              </fieldset>
+            </template>
+          </fieldset>
+          <p v-if="formError" class="domain-error" role="alert">{{ t(formError) }}</p>
+          <div class="domain-actions">
+            <button type="submit" class="domain-button" data-tone="brand" :disabled="loading || busy">
+              {{ t(editor.kind === 'create' ? 'members.create' : editor.kind === 'reset' ? 'members.reset' : 'common.save') }}
+            </button>
+            <button type="button" class="domain-button" :disabled="busy" @click="closeEditor">{{ t('common.cancel') }}</button>
+          </div>
+        </form>
+      </article>
 
-    <article class="sh-card domain-section">
-      <h2>{{ t('members.list') }}</h2>
-      <div v-if="fetchError" class="domain-stack">
-        <p class="domain-error" role="alert">{{ publicError(locale, fetchError) }}</p>
-        <div><button type="button" class="domain-button" @click="refresh">{{ t('common.retry') }}</button></div>
-      </div>
-      <p v-else-if="loading && !directory" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-      <p v-else-if="!directory?.users.length" class="domain-empty">{{ t('common.empty') }}</p>
-      <ul v-if="directory?.users.length" class="member-list">
-        <li v-for="user in directory.users" :key="user.userId" class="member-row">
-          <div class="domain-actions">
-            <strong class="domain-wrap">{{ user.username }}</strong>
-            <span class="domain-badge" :data-tone="user.role === 'owner' ? 'brand' : undefined">
-              {{ t(user.role === 'owner' ? 'members.owner' : 'members.member') }}
-            </span>
-            <span class="domain-badge" :data-tone="user.disabled ? 'warn' : 'ok'">
-              {{ t(user.disabled ? 'members.disabled' : 'members.active') }}
-            </span>
-          </div>
-          <div class="domain-actions">
-            <button type="button" class="domain-button" :disabled="loading || busy || !!fetchError"
-              :aria-label="t('members.editFor', { username: user.username })" @click="openEditor({ kind: 'edit', user })">
-              {{ t('members.edit') }}
-            </button>
-            <button type="button" class="domain-button" :disabled="loading || busy || !!fetchError"
-              :aria-label="t('members.resetFor', { username: user.username })" @click="openEditor({ kind: 'reset', user })">
-              {{ t('members.reset') }}
-            </button>
-          </div>
-        </li>
-      </ul>
-    </article>
+      <article class="sh-card domain-section">
+        <h2>{{ t('members.list') }}</h2>
+        <div v-if="fetchError" class="domain-stack">
+          <p class="domain-error" role="alert">{{ publicError(locale, fetchError) }}</p>
+          <div><button type="button" class="domain-button" @click="refresh">{{ t('common.retry') }}</button></div>
+        </div>
+        <p v-else-if="loading && !directory" class="domain-muted" role="status">{{ t('common.loading') }}</p>
+        <p v-else-if="!directory?.users.length" class="domain-empty">{{ t('common.empty') }}</p>
+        <ul v-if="directory?.users.length" class="member-list">
+          <li v-for="user in directory.users" :key="user.userId" class="member-row">
+            <div class="domain-actions">
+              <strong class="domain-wrap">{{ user.username }}</strong>
+              <span class="domain-badge" :data-tone="user.role === 'owner' ? 'brand' : undefined">
+                {{ t(user.role === 'owner' ? 'members.owner' : 'members.member') }}
+              </span>
+              <span class="domain-badge" :data-tone="user.disabled ? 'warn' : 'ok'">
+                {{ t(user.disabled ? 'members.disabled' : 'members.active') }}
+              </span>
+            </div>
+            <div class="domain-actions">
+              <button type="button" class="domain-button" :disabled="loading || busy || !!fetchError"
+                :aria-label="t('members.editFor', { username: user.username })" @click="openEditor({ kind: 'edit', user })">
+                {{ t('members.edit') }}
+              </button>
+              <button type="button" class="domain-button" :disabled="loading || busy || !!fetchError"
+                :aria-label="t('members.resetFor', { username: user.username })" @click="openEditor({ kind: 'reset', user })">
+                {{ t('members.reset') }}
+              </button>
+              <button v-if="canDelete(user)" type="button" class="domain-button" :disabled="loading || busy || !!fetchError"
+                :aria-label="t('members.deleteFor', { username: user.username })" @click="deleteMember(user)">
+                {{ t('members.delete') }}
+              </button>
+            </div>
+          </li>
+        </ul>
+      </article>
+    </template>
   </section>
 </template>
 

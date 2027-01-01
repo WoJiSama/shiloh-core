@@ -1,6 +1,10 @@
 ﻿import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import { h } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { NDialogProvider } from 'naive-ui'
 import EvaluationReport from '../components/EvaluationReport.vue'
+import TaskCenterPage from '../pages/TaskCenterPage.vue'
 import { api } from './api'
 
 vi.mock('./api', () => ({ api: vi.fn() }))
@@ -20,6 +24,26 @@ const gate = {
 }
 
 describe('EvaluationReport', () => {
+  it('opens the evaluation tab from its query or hash and explains how to load an offline report', async () => {
+    request.mockImplementation(async (url) => {
+      if (url === '/api/evaluations') return { report: null, generatedAt: null, gates: [] }
+      return { tasks: [], sessions: [], nativeSessions: false }
+    })
+    const path = '/tasks/automation'
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path, component: TaskCenterPage }] })
+    await router.push(path + '?tab=evaluation')
+    const wrapper = mount({ render: () => h(NDialogProvider, null, () => h(TaskCenterPage)) }, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.get('#evaluation').text()).toContain('SHILOH_EVAL_REPORT')
+    await router.push(path + '?tab=tasks#evaluation')
+    await flushPromises()
+    expect(wrapper.find('#evaluation').exists()).toBe(false)
+    await router.push(path + '#evaluation')
+    await flushPromises()
+    expect(wrapper.get('#evaluation').text()).toContain('npm run eval:v2')
+    wrapper.unmount()
+  })
+
   it('shows attempt outcomes, veto, metrics, and provenance with failure text escaped', async () => {
     const unsafe = '<img src=x onerror=alert(1)>' + 'x'.repeat(400)
     const scenario = {

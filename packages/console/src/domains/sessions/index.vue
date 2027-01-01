@@ -9,7 +9,7 @@ import { formatDate, formatRelativeTime, RawContent, useUiPreferences } from '..
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
 import '../domain.css'
 
-interface Snapshot { tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string }
+interface Snapshot { nativeSessions?: boolean; tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string }
 interface Cursor { watchId: string; epoch: number; seq: number }
 interface LiveEntry { seq: number; kind: string; text?: string; from?: number; to?: number; progress?: number; at?: number }
 
@@ -19,6 +19,8 @@ const route = useRoute()
 const router = useRouter()
 const { t, locale } = useUiPreferences()
 const { data, error, loading, refresh } = useDomainResource<Snapshot>(path, tag)
+// Older hosts omit the flag but still implement native session actions.
+const nativeSessions = computed(() => !!data.value && data.value.nativeSessions !== false)
 interface LiveWorkflowSession { id: string; runId: string; nodeId: string; deviceId: string; tool: string }
 const { data: workflowInbox } = useDomainResource<{ sessions: LiveWorkflowSession[] }>('/api/platform/inbox', 'platform-inbox')
 const workflowSessions = computed(() => workflowInbox.value?.sessions ?? [])
@@ -100,7 +102,7 @@ const matchingTasks = computed(() => {
 const activeRun = computed(() => explicitRun.value ?? matchingTasks.value.flatMap((task) =>
   task.runs.filter((run) => run.status === 'running' || run.status === 'queued').map(({ executionId }) => ({ taskId: task.taskId, executionId })),
 )[0])
-const canTurn = computed(() => selected.value?.provider === 'codex' && selected.value.remoteTurn === true && modelGrantedActive.value)
+const canTurn = computed(() => nativeSessions.value && selected.value?.remoteTurn === true && modelGrantedActive.value)
 
 function roleLabel(role: string) {
   if (role === 'user') return t('tasks.sessionRoleUser')
@@ -352,10 +354,11 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
 <template>
   <section class="domain">
     <header class="domain-header">
-      <div><h1>{{ t('nav.sessions') }}</h1><p>{{ t('sessions.description') }}</p></div>
+      <div><h1>{{ t('nav.sessions') }}</h1><p>{{ t(data?.nativeSessions === false ? 'sessions.workflowOnly' : 'sessions.description') }}</p></div>
       <div class="domain-actions">
         <button type="button" class="domain-button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
-        <button type="button" class="domain-button" data-tone="brand" :disabled="busy" @click="discover">{{ t('sessions.discover') }}</button>
+        <RouterLink v-if="data?.nativeSessions === false" class="domain-button" data-tone="brand" :to="{ path: '/tasks', query: { view: 'workflows' } }"><Workflow :size="14" />{{ t('sessions.openWorkflows') }}</RouterLink>
+        <button v-else-if="nativeSessions" type="button" class="domain-button" data-tone="brand" :disabled="busy" @click="discover">{{ t('sessions.discover') }}</button>
       </div>
     </header>
     <p v-if="actionNotice" class="session-notice" role="status">{{ actionNotice }}</p>
@@ -374,7 +377,7 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
         <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows', runId: session.runId, stepId: session.id } }">{{ t('common.details') }}</RouterLink>
       </div>
     </article>
-    <div class="domain-columns">
+    <div v-if="nativeSessions" class="domain-columns">
       <aside class="sh-card domain-section">
         <h2>{{ t('sessions.list') }}</h2>
         <input

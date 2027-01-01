@@ -100,3 +100,40 @@ it('clones a registered repository directly when only host.workspace is granted'
     ])
   } finally { page.unmount() }
 })
+
+it('inspects an abnormal worktree and requires explicit confirmation before retiring it', async () => {
+  grant('host.workspace')
+  const slot = { slotId: 'slot-test', projectId: 'example', runId: 'run-1', status: 'quarantined',
+    repositories: [{ repositoryId: 'api', branch: 'shiloh/run/run-1' }] }
+  const fetch = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method !== 'POST') return Response.json({ workspaces: [{ projectId: 'example', repositoryIds: ['api'] }], repositories: [], slots: [slot] })
+    const body = JSON.parse(String(init.body))
+    if (body.action === 'inspectSlotRecovery') return Response.json({ ...slot, revision: 1, issues: [],
+      repositories: [{ repositoryId: 'api', changes: ['?? notes.txt'], changeCount: 1 }, { repositoryId: 'web', issue: 'checkoutMissing' }],
+      files: [], fileCount: 0, dirty: true, canReconcile: false, canArchive: true,
+    })
+    if (body.action === 'applySlotRecovery') return Response.json({ status: 'archived' })
+    return Response.json({ proposals: [] })
+  })
+  vi.stubGlobal('fetch', fetch)
+  const page = await openPage(Projects)
+  try {
+    await flushPromises()
+    expect(page.text()).toContain('Quarantined')
+    await page.findAll('button').find(button => button.text() === 'Inspect worktree')!.trigger('click')
+    await flushPromises()
+    const dialog = page.get('dialog')
+    expect(dialog.text()).toContain('?? notes.txt')
+    expect(dialog.text()).toContain('The checkout directory or Git metadata is missing.')
+    expect(dialog.text()).not.toContain('Verify and return to service')
+    await dialog.get('input[value="archive"]').setValue()
+    await dialog.get('form').trigger('submit')
+    expect(fetch.mock.calls.some(([, init]) => String(init?.body ?? '').includes('applySlotRecovery'))).toBe(false)
+    await dialog.get('input[type="checkbox"]').setValue(true)
+    await dialog.get('form').trigger('submit')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledWith('/api/projects', expect.objectContaining({ method: 'POST', body: JSON.stringify({
+      action: 'applySlotRecovery', slotId: slot.slotId, revision: 1, decision: 'archive', confirmed: true,
+    }) }))
+  } finally { page.unmount() }
+})

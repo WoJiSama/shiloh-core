@@ -187,7 +187,7 @@ const defaultQqKernel: QqKernelSettings = {
   groupChatEnabled: true,
   defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45000,
-  wakeAliases: ['希洛', 'shiloh'],
+  wakeAliases: ['Hespera'],
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
   groupPolicies: []
 }

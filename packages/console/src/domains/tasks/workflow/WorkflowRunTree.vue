@@ -29,7 +29,7 @@ const waiting = computed(() => new Map(props.run.steps.map(step=>[step.id, step.
 const refreshSteps = computed(() => JSON.stringify(props.run.steps.map(step=>[step.id,step.state,step.waitReason,step.decisionRevision])))
 watch(refreshSteps,()=>refresh())
 function waitingFor(child:ChildTask,reason:string){
-  return child.status === 'WAITING_APPROVAL' && (child.waitReason ?? waiting.value.get(child.stepId ?? '')) === reason
+  return !props.run.pauseReason && props.run.status !== 'STOPPED' && child.status === 'WAITING_APPROVAL' && (child.waitReason ?? waiting.value.get(child.stepId ?? '')) === reason
 }
 function answer(child:ChildTask){
   const text=answers[child.id]?.trim()

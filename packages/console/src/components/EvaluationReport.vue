@@ -2,6 +2,9 @@
 import { onMounted, shallowRef, ref } from 'vue'
 import { NAlert, NButton, NCard, NEmpty, NTag } from 'naive-ui'
 import { api } from '../lib/api'
+import { useUiPreferences } from '../shared-ui'
+
+const { t } = useUiPreferences()
 
 interface EvaluationAttempt {
   attempt: number
@@ -194,7 +197,10 @@ onMounted(load)
           </details>
         </NCard>
       </template>
-      <NEmpty v-else description="暂无离线评测报告" />
+      <div v-else>
+        <NEmpty :description="t('tasks.evaluationMissing')" />
+        <p>{{ t('tasks.evaluationSetup', { command: 'npm run eval:v2 -- --output <report.json>', variable: 'SHILOH_EVAL_REPORT' }) }}</p>
+      </div>
 
       <section class="evaluation" aria-label="提交门禁">
         <h2>提交门禁 · 只读核验</h2>

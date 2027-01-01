@@ -15,6 +15,7 @@ export type { SessionKey, SessionMessage }
 
 export interface TaskSession extends ExternalSessionProjection {
   nativeVerified?: boolean
+  nativeReview?: boolean
   remoteTurn?: boolean
   remoteWatch?: boolean
   remoteInterrupt?: boolean
@@ -64,7 +65,7 @@ export interface QuotaSummary {
   suggestion?:{ profileId:string; provider:string; deviceId:string }
 }
 export function fetchTaskCenter(signal?: AbortSignal) {
-  return api<{ tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string; quota?:QuotaSummary }>(path, {
+  return api<{ nativeSessions?: boolean; tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string; quota?:QuotaSummary }>(path, {
     ...requestOptions,
     signal
   })

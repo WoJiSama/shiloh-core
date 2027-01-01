@@ -38,6 +38,13 @@ const copy = {
   },
 } as const
 const labels = computed(() => locale.value === 'zh-CN' ? copy['zh-CN'] : copy.en)
+const budgetLabels = computed(() => locale.value === 'zh-CN' ? {
+  title: '每日模型调用额度', reset: '重置时间', shared: '共享 API', personal: '个人额度',
+  limit: '上限', used: '已用', held: '冻结', remaining: '剩余', publicRemaining: '当前可用的共享调用次数'
+} : {
+  title: 'Daily model call budgets', reset: 'Resets', shared: 'Shared API', personal: 'Personal',
+  limit: 'Limit', used: 'Used', held: 'Held', remaining: 'Remaining', publicRemaining: 'Shared calls available to you'
+})
 const hidden = computed(() => !data.value && error.value instanceof ApiError && [404, 501].includes(error.value.status))
 const actionError = shallowRef<unknown>()
 const invalid = ref(false)
@@ -160,6 +167,25 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
     <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
     <p v-if="success" class="domain-muted" role="status">{{ labels[success] }}</p>
     <template v-if="data">
+      <section v-if="data.dailyBudgets" class="domain-stack" aria-labelledby="model-budget-heading">
+        <div class="domain-row domain-split">
+          <h3 id="model-budget-heading">{{ budgetLabels.title }}</h3>
+          <p class="domain-muted">{{ budgetLabels.reset }} {{ formatDate(locale, data.dailyBudgets.resetsAt) }}</p>
+        </div>
+        <div class="domain-table-wrap">
+          <table class="domain-table">
+            <thead><tr><th scope="col">{{ budgetLabels.title }}</th><th scope="col">{{ budgetLabels.limit }}</th><th scope="col">{{ budgetLabels.used }}</th><th scope="col">{{ budgetLabels.held }}</th><th scope="col">{{ budgetLabels.remaining }}</th></tr></thead>
+            <tbody>
+              <tr v-for="key in (['public', 'personal'] as const)" :key="key" v-show="data.dailyBudgets[key]">
+                <th scope="row">{{ key === 'public' ? budgetLabels.shared : budgetLabels.personal }}</th>
+                <td>{{ data.dailyBudgets[key]?.limit }}</td><td>{{ data.dailyBudgets[key]?.used }}</td>
+                <td>{{ data.dailyBudgets[key]?.held }}</td><td>{{ data.dailyBudgets[key]?.remaining }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="domain-muted">{{ budgetLabels.publicRemaining }} {{ data.dailyBudgets.publicRemaining }}</p>
+      </section>
       <PlatformPrivateModels v-if="data.canUsePrivate" :channels="data.privateChannels" />
       <section v-for="track in publicTracks" :key="track" class="domain-stack">
         <div class="domain-row domain-split">

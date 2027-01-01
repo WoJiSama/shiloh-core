@@ -5,7 +5,7 @@ import { ApiError, authState } from '../../lib/api'
 import { randomUuid } from '../../lib/browserCrypto'
 import { confirmAction } from '../../lib/confirmDialog'
 import type { DeviceNodesSnapshot } from '../../lib/deviceNodes'
-import { workspace as consoleWorkspace } from '../../lib/workspace'
+import { capability, workspace as consoleWorkspace } from '../../lib/workspace'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import '../domain.css'
@@ -26,7 +26,8 @@ interface Experience { entries: Entry[]; drafts: Entry[] }
 const { locale, t } = useUiPreferences()
 const canManageHost = computed(() => authState.value?.identity?.capabilities.includes('host.manage') ?? true)
 interface Evaluation { report: null | { k: number; 'pass@k': number; 'pass^k': number; must_pass: { passed: boolean }[]; vetoed: boolean } }
-const { data: evaluation, error: evaluationError } = useDomainResource<Evaluation>('/api/evaluations', 'evaluations')
+const { data: evaluation, error: evaluationError, loading: evaluationLoading } = useDomainResource<Evaluation>('/api/evaluations', 'evaluations')
+const canObserve = computed(() => capability('observe.read').status === 'available')
 const score = (value: number) => new Intl.NumberFormat(locale.value, {style:'percent',maximumFractionDigits:1}).format(value)
 const { data: notices, error: noticeError, loading: noticeLoading } = useDomainResource<Notices>('/api/notifications', 'notifications')
 const { data: workspace } = useDomainResource<{
@@ -270,13 +271,24 @@ async function promote(entry: Entry) {
             </div>
           </details>
         </div>
-        <p v-else class="domain-muted">{{ t('common.unknown') }}</p>
+        <p v-else-if="evaluationLoading" role="status" class="domain-muted">{{ t('common.loading') }}</p>
+        <p v-else class="domain-muted">{{ t('settings.evaluationMissing') }}</p>
+        <RouterLink :to="{ path: '/tasks/automation', query: { tab: 'evaluation' } }" class="domain-button">{{ t('settings.openEvaluation') }}</RouterLink>
         <h2>{{ t('settings.maintenance') }}</h2>
         <div class="domain-actions">
-          <RouterLink to="/system" class="domain-button">{{ t('settings.backups') }}</RouterLink>
-          <RouterLink to="/tasks/automation" class="domain-button">{{ t('settings.assessment') }}</RouterLink>
-          <RouterLink to="/observe" class="domain-button">{{ t('settings.activity') }}</RouterLink>
+          <RouterLink v-if="canManageHost" to="/system" class="domain-button">{{ t('settings.systemStatus') }}</RouterLink>
+          <RouterLink v-if="canObserve" to="/observe" class="domain-button">{{ t('settings.activity') }}</RouterLink>
         </div>
+        <details v-if="canManageHost" id="backup-and-recovery" class="domain-details">
+          <summary>{{ t('settings.backups') }}</summary>
+          <div class="domain-stack eval-tech-body">
+            <p>{{ t('settings.backupOffline') }}</p>
+            <code class="domain-wrap">node scripts/recover-platform.mjs backup --offline --file &lt;shiloh-platform.sqlite&gt; --snapshot &lt;backup.json&gt;</code>
+            <code class="domain-wrap">node scripts/recover-platform.mjs verify --snapshot &lt;backup.json&gt;</code>
+            <code class="domain-wrap">node scripts/recover-platform.mjs restore --offline --snapshot &lt;backup.json&gt; --file &lt;new-isolated.sqlite&gt;</code>
+            <p>{{ t('settings.backupAdditional') }}</p>
+          </div>
+        </details>
       </article>
     </div>
     <article v-if="canManageHost && (transport || visibleTransportError)" id="transport-security" class="sh-card domain-section">

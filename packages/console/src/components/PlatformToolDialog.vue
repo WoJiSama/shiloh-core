@@ -98,7 +98,7 @@ defineExpose({open})
       <div v-if="result" class="domain-stack tool-result" role="status">
         <RawContent v-if="result.text" :text="result.text" />
         <img v-if="image" :src="image" :alt="say('工具生成的图像','Image returned by the tool')" />
-        <a v-if="image" :href="image" download="shiloh-image.png" class="domain-button">{{ say('下载图像','Download image') }}</a>
+        <a v-if="image" :href="image" download="hespera-image.png" class="domain-button">{{ say('下载图像','Download image') }}</a>
         <p v-if="!result.text&&!image" class="domain-empty">{{ t('common.empty') }}</p>
       </div>
     </form>

@@ -4,6 +4,8 @@ import type {
   JarvisApprovalItem,
   JarvisChatAttachmentDto,
   JarvisChatMessageDto,
+  JarvisChatTurnStatus,
+  JarvisChatWorkspaceCapabilities,
   JarvisDeviceSummary,
   JarvisSessionSummary
 } from '../../../plugin-sdk/contracts/jarvisWeb'
@@ -19,6 +21,7 @@ export type {
   JarvisApprovalItem,
   JarvisChatAttachmentDto,
   JarvisChatMessageDto,
+  JarvisChatTurnStatus,
   JarvisDeviceSummary,
   JarvisSessionSummary
 } from '../../../plugin-sdk/contracts/jarvisWeb'
@@ -63,6 +66,14 @@ interface QueryOptions {
   signal?: AbortSignal
 }
 
+export interface JarvisSessionBinding {
+  sessionId: string
+  personaId: string
+  title: string
+  focusDeviceId: string | null
+  revision: number
+}
+
 interface JarvisMessagesChanged {
   lastSeq: number
   revision?: number
@@ -102,6 +113,39 @@ export function renameJarvisSession(sessionId: string, title: string, options?: 
   )
 }
 
+export function bindJarvisSession(sessionId: string, personaId: string, revision: number, options?: QueryOptions) {
+  return requestJson<{ sessions: JarvisSessionBinding[] }>('/api/workspace-sessions', {
+    method: 'POST', signal: options?.signal, body: JSON.stringify({ action: 'bind', sessionId, personaId, revision })
+  })
+}
+
+export function fetchJarvisWorkspaceCapabilities(options?: QueryOptions) {
+  return requestJson<JarvisChatWorkspaceCapabilities>('/api/jarvis/workspace', options)
+}
+
+export function fetchJarvisTurnStatus(sessionId: string, turnId: string, options?: QueryOptions) {
+  return requestJson<JarvisChatTurnStatus>(
+    `/api/jarvis/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}`, options
+  )
+}
+
+export function jarvisChatErrorMessage(locale: string, code: string, fallback: string) {
+  const messages = {
+    budget_exhausted: ['今日模型调用额度已用尽，请在额度重置后重试。', 'The daily model call budget is exhausted. Try again after it resets.'],
+    no_model: ['当前没有可用于此会话的模型。请检查模型配置。', 'No model is available for this chat. Check your model configuration.'],
+    unauthorized: ['模型提供方拒绝了凭据。请检查模型配置。', 'The model provider rejected its credentials. Check your model configuration.'],
+    rate_limited: ['模型提供方暂时限制了请求频率，请稍后重试。', 'The model provider is rate limiting requests. Try again shortly.'],
+    private_model_unavailable: ['私有模型不可用。请到模型页检查凭据状态和公网 HTTPS 服务地址。', 'No private model is available. Check its credential status and public HTTPS address in Models.'],
+    provider_rejected: ['模型服务拒绝了请求。请检查服务地址和模型配置。', 'The model provider rejected the request. Check the endpoint and model configuration.'],
+    provider_timeout: ['模型请求超时。', 'The model timed out before completing the request.'],
+    turn_unknown: ['模型可能已经处理此请求。请先查询状态，再决定是否发送新消息。', 'The model may have processed this turn. Check its status before sending a new message.'],
+    turn_inflight: ['此请求仍在处理，请稍后查询状态。', 'This turn is still running. Check its status shortly.'],
+    turn_cancelled: ['此请求已取消，可以重试。', 'This turn was cancelled and can be retried.'],
+    turn_lease_expired: ['此请求在联系模型前已停止，可以重试。', 'This turn stopped before reaching the model and can be retried.'],
+  }
+  return Object.hasOwn(messages, code) ? messages[code as keyof typeof messages][locale === 'zh-CN' ? 0 : 1] : fallback
+}
+
 export async function fetchJarvisMessages(
   sessionId: string,
   limit: number,
@@ -115,6 +159,8 @@ export async function fetchJarvisMessages(
   })
   const data = await requestJson<{
     session?: JarvisSessionSummary | null
+    personaId?: string
+    bindingRevision?: number
     messages: JarvisChatMessageDto[]
     nextBeforeSeq?: number | null
     nextAfterSeq?: number | null

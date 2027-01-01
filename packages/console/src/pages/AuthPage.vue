@@ -53,6 +53,7 @@ function authFailure(cause: unknown, action: typeof mode.value): AuthError {
     if (action === 'register' && cause.status === 403) return 'auth.inviteUnavailable'
     if (action === 'register' && cause.status === 409) return 'auth.usernameTaken'
     if (action === 'login' && (cause.status === 401 || cause.status === 403)) return 'auth.signInFailed'
+    if (action === 'setup' && props.setupTicketRequired && cause.status === 403) return 'auth.ticketInvalid'
     if (cause.status === 400) return 'public.invalid_request'
   }
   return 'public.request_failed'
@@ -75,7 +76,6 @@ async function submit() {
     else if (action === 'register' && !validInviteCode(code)) error.value = 'auth.inviteInvalid'
     else if (action === 'setup' && props.setupTicketRequired && !validInviteCode(ticket)) error.value = 'auth.ticketInvalid'
   }
-  setupTicket.value = ''
   if (error.value) return
   busy.value = true
   try {
@@ -96,6 +96,7 @@ async function submit() {
   } catch (cause) {
     error.value = authFailure(cause, action)
   } finally {
+    if (action === 'setup' && props.setupTicketRequired) setupTicket.value = ''
     busy.value = false
   }
 }
@@ -140,6 +141,7 @@ async function submit() {
         <label v-if="mode === 'setup' && setupTicketRequired" class="form-field">
           <span>{{ t('auth.ticket') }}</span>
           <NInput v-model:value="setupTicket" type="password" autocomplete="off" :maxlength="43" :disabled="busy" />
+          <small class="muted">{{ t('auth.ticketHint') }}</small>
         </label>
         <NAlert v-if="error" type="error" :show-icon="false" role="alert">{{ t(error) }}</NAlert>
         <NButton type="primary" attr-type="submit" block size="large" :loading="busy" :disabled="busy">
@@ -149,17 +151,7 @@ async function submit() {
         <NButton v-if="mode !== 'setup'" text block :disabled="busy" @click="chooseInvitation(mode === 'login')">
           {{ t(mode === 'login' ? 'auth.register' : 'auth.signIn') }}
         </NButton>
-        <p v-if="mode === 'login'" class="token-hint">{{ t('auth.tokenHint', { example: '?token=…' }) }}</p>
       </form>
     </section>
   </main>
 </template>
-
-<style scoped>
-.token-hint {
-  margin-top: 14px;
-  font-size: 12px;
-  line-height: 1.6;
-  text-align: center;
-}
-</style>

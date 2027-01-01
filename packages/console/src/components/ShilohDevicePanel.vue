@@ -328,7 +328,7 @@ async function submitTask() {
   <div class="device-panel">
     <div class="device-column">
       <section class="release-banner">
-        <h3>shiloh-node 更新</h3>
+        <h3>Hespera 节点更新</h3>
         <p v-if="release">
           最新版本 <strong>{{ release.version }}</strong>
         </p>

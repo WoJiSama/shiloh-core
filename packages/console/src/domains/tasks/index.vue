@@ -4,22 +4,24 @@ import { useRoute, useRouter } from 'vue-router'
 import { CalendarClock, Plus, RefreshCw } from 'lucide-vue-next'
 import type { CenterTask, TaskSession } from '../../lib/taskCenterApi'
 import { confirmAction } from '../../lib/confirmDialog'
+import { workspace } from '../../lib/workspace'
 import { formatDate, formatRelativeTime, RawContent, useUiPreferences, type MessageKey } from '../../shared-ui'
 import { post, publicError, taskStatus, useDomainResource } from '../resource'
 import '../domain.css'
 import WorkflowEditor from './workflow/WorkflowEditor.vue'
 import CommitmentPanel from './CommitmentPanel.vue'
+import BusinessTasksView from './BusinessTasksView.vue'
 
 interface RoleSession { sessionId: string; personaId: string; title: string; revision: number; focusDeviceId: string | null }
 interface Roles { roles: { personaId: string; name: string }[]; sessions: RoleSession[]; devices: { deviceId: string }[] }
-interface Snapshot { tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string }
+interface Snapshot { nativeSessions?: boolean; tasks: CenterTask[]; sessions: TaskSession[]; selfDeviceId: string }
 interface IdleSource {
   kind: 'idle_quota_window'; provider: string; deviceId: string; profileId: string
   window: '5h' | 'weekly'; withinMs: number; minimumRemainingPercent: number; interactiveReserve: number; units: number
   template?: 'review_pending_work'; sessionId?: string
 }
 interface Rule {
-  id: string; repositoryId: string; targetRef: string; workspaceId: string; version: string; approved: boolean
+  id: string; repositoryId: string; targetRef: string; workspaceId: string; version: string; approved: boolean; needsReapproval?: boolean
   source: IdleSource | { kind: 'cron' | 'github' | 'webhook'; timezone?: string; expression?: string }
 }
 interface Automation {
@@ -40,6 +42,8 @@ interface ConversationApproval {
   id: string; title: string; status: string; payloadJson: string; allowedActions: ('approve' | 'reject')[]
 }
 const { data, error, loading, refresh } = useDomainResource<Snapshot>(() => '/api/task-center' + scopeQuery.value, 'task-center')
+// Older hosts omit the flag but still implement native session actions.
+const nativeSessions = computed(() => !!data.value && data.value.nativeSessions !== false)
 const { data: decisions, error: decisionError, refresh: refreshDecisions } = useDomainResource<{ approvals: ConversationApproval[] }>(
   () => '/api/jarvis/approvals' + scopeQuery.value, 'conversation-approvals')
 interface WorkflowApproval { runId: string; stepId: string; title: string; reason: 'approval' | 'inconclusive' | 'loop_limit' | 'question' | 'merge'; revision: number }
@@ -85,20 +89,24 @@ const chosenSession = ref('')
 const prompt = ref('')
 let createRequest: { fingerprint: string; id: string } | undefined
 const approvalConfirmed = ref(false)
-const tabs = ['all', 'approvals', 'rules', 'workflows', 'commitments'] as const
-const visibleTabs = tabs
-const tab = computed(() => visibleTabs.find((key) => key === route.query.view) ?? 'all')
+const tabs = ['all', 'approvals', 'rules', 'workflows', 'commitments', 'business'] as const
+const taskCapability = (operation: string) => workspace.data.value?.capabilities.some(item =>
+  item.operation === operation && item.status === 'available') === true
+const canListBusinessTasks = computed(() => taskCapability('business-tasks.list'))
+const canSubmitBusinessTasks = computed(() => taskCapability('business-tasks.submit'))
+const visibleTabs = computed(() => tabs.filter(item => item !== 'business' || canListBusinessTasks.value || canSubmitBusinessTasks.value))
+const tab = computed(() => visibleTabs.value.find((key) => key === route.query.view) ?? 'all')
 const rows = computed(() => (data.value?.tasks ?? []).filter((task) => tab.value !== 'approvals' || task.status === 'pending'))
 const selected = computed(() => rows.value.find((task) => task.taskId === selectedId.value) ?? rows.value[0])
 watch(chosenRole, () => { chosenRoleSession.value = ''; chosenSession.value = '' })
 watch(chosenRoleSession, () => { chosenSession.value = '' })
-const candidates = computed(() => (data.value?.sessions ?? []).filter((session) => !session.archived && session.provider === 'codex' &&
+const candidates = computed(() => (data.value?.sessions ?? []).filter((session) => !session.archived &&
   (!chosenRole.value || session.deviceId === focusedDevice.value) && session.remoteTurn === true && (session.modelGrantedUntil ?? 0) > Date.now()))
 watch(() => route.query.task, (id) => { if (typeof id === 'string') selectedId.value = id }, { immediate: true })
 watch(() => selected.value?.approvalId, () => { approvalConfirmed.value = false })
 
 const rule = reactive({
-  id: '', repositoryId: '', targetRef: '', workspaceId: '', provider: 'codex', deviceId: '', profileId: '',
+  id: '', repositoryId: '', targetRef: '', workspaceId: '', provider: '', deviceId: '', profileId: '',
   window: '5h' as '5h' | 'weekly', within: 30, minimumRemainingPercent: 70, interactiveReserve: 10, units: 1,
   nativeReview: false, nativeSessionId: '',
 })
@@ -107,7 +115,7 @@ const ruleLabels: Record<Rule['source']['kind'], 'tasks.cron' | 'tasks.github' |
 }
 const editingRule = ref(false)
 const localSessions = computed(() => (data.value?.sessions ?? []).filter((item) =>
-  item.provider === 'codex' && item.deviceId === data.value?.selfDeviceId && item.nativeVerified && !item.archived &&
+  item.nativeReview !== false && item.deviceId === data.value?.selfDeviceId && item.nativeVerified && !item.archived &&
   (item.modelGrantedUntil ?? 0) > Date.now(),
 ))
 
@@ -253,7 +261,7 @@ function edit(item?: Rule) {
       nativeReview: source.template === 'review_pending_work', nativeSessionId: source.sessionId ?? '',
     })
   } else {
-    Object.assign(rule, { id: '', repositoryId: '', targetRef: '', workspaceId: '', provider: 'codex', deviceId: '', profileId: '', window: '5h', within: 30, minimumRemainingPercent: 70, interactiveReserve: 10, units: 1, nativeReview: false, nativeSessionId: '' })
+    Object.assign(rule, { id: '', repositoryId: '', targetRef: '', workspaceId: '', provider: '', deviceId: '', profileId: '', window: '5h', within: 30, minimumRemainingPercent: 70, interactiveReserve: 10, units: 1, nativeReview: false, nativeSessionId: '' })
   }
   editingRule.value = Boolean(item)
   actionError.value = undefined
@@ -285,9 +293,9 @@ function saveRule() {
 
 async function changeRule(item: Rule) {
   const ok = await confirmAction({
-    title: t(item.approved ? 'common.off' : 'common.approve'),
+    title: t(item.needsReapproval ? 'tasks.reapprove' : item.approved ? 'common.off' : 'common.approve'),
     message: t('tasks.ruleConfirm'),
-    confirmText: t(item.approved ? 'common.off' : 'common.approve'),
+    confirmText: t(item.needsReapproval ? 'tasks.reapprove' : item.approved ? 'common.off' : 'common.approve'),
     cancelText: t('common.cancel'),
   })
   if (!ok) return
@@ -297,24 +305,26 @@ async function changeRule(item: Rule) {
   })
 }
 
-const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'tasks.rules', workflows: 'tasks.workflows', commitments: 'tasks.commitments' } as const satisfies Record<typeof tabs[number], MessageKey>
+const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'tasks.rules', workflows: 'tasks.workflows', commitments: 'tasks.commitments',
+  business: 'businessTasks.tab' } as const satisfies Record<typeof tabs[number], MessageKey>
 </script>
 
 <template>
   <section class="domain">
     <header class="domain-header">
-      <div><h1>{{ t('nav.tasks') }}</h1><p>{{ t('tasks.description') }}</p></div>
-      <div class="domain-actions">
+      <div><h1>{{ t('nav.tasks') }}</h1><p v-if="tab !== 'business'">{{ t('tasks.description') }}</p></div>
+      <div v-if="tab !== 'business'" class="domain-actions">
         <button class="domain-button" type="button" @click="refresh(); refreshDecisions()"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
         <RouterLink v-if="scopeQuery" to="/tasks" class="domain-button">{{ t('tasks.viewAllTasks') }}</RouterLink>
-        <button v-else class="domain-button" data-tone="brand" type="button" @click="openCreateDialog"><Plus :size="15" />{{ t('tasks.create') }}</button>
+        <button v-else-if="nativeSessions" class="domain-button" data-tone="brand" type="button" @click="openCreateDialog"><Plus :size="15" />{{ t('tasks.create') }}</button>
+        <button v-else-if="data && tab !== 'workflows'" class="domain-button" data-tone="brand" type="button" @click="selectTab('workflows')">{{ t('sessions.openWorkflows') }}</button>
       </div>
     </header>
     <nav class="domain-actions" :aria-label="t('nav.tasks')">
       <button v-for="view in visibleTabs" :key="view" class="domain-button" type="button" :data-tone="tab === view ? 'brand' : undefined" :aria-pressed="tab === view" @click="selectTab(view)">{{ t(tabLabels[view]) }}</button>
     </nav>
-    <p v-if="actionNotice" class="task-notice" role="status">{{ actionNotice }}</p>
-    <p v-if="actionError && !createDialogOpen && !ruleDialogOpen" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <p v-if="tab !== 'business' && actionNotice" class="task-notice" role="status">{{ actionNotice }}</p>
+    <p v-if="tab !== 'business' && actionError && !createDialogOpen && !ruleDialogOpen" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
     <article v-if="tab === 'approvals' && workflowInbox?.pending?.length" class="sh-card domain-section" data-testid="workflow-approval-inbox">
       <h2>{{ t('tasks.workflows') }}</h2>
       <div v-for="approval in workflowInbox?.pending" :key="approval.runId + ':' + approval.stepId" class="domain-row domain-split run-card task-wrap-row">
@@ -334,7 +344,8 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
         </div>
       </div>
     </article>
-    <WorkflowEditor v-if="tab === 'workflows'" />
+    <BusinessTasksView v-if="tab === 'business'" :can-list="canListBusinessTasks" :can-submit="canSubmitBusinessTasks" />
+    <WorkflowEditor v-else-if="tab === 'workflows'" />
     <div v-else-if="tab === 'commitments'" class="domain-stack">
       <div v-if="scopeQuery" class="domain-empty-box scope-banner" role="status">
         <p>{{ t('tasks.commitmentScopeNotice') }}</p>
@@ -352,7 +363,7 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
             <p>{{ t(tab === 'approvals' ? 'tasks.emptyApprovals' : 'tasks.emptyAll') }}</p>
             <div class="domain-actions">
               <button v-if="tab !== 'approvals'" class="domain-button" data-tone="brand" type="button" @click="selectTab('workflows')">{{ t('tasks.workflows') }}</button>
-              <button v-if="!scopeQuery && tab !== 'approvals'" class="domain-button" type="button" @click="openCreateDialog"><Plus :size="14" />{{ t('tasks.create') }}</button>
+              <button v-if="nativeSessions && !scopeQuery && tab !== 'approvals'" class="domain-button" type="button" @click="openCreateDialog"><Plus :size="14" />{{ t('tasks.create') }}</button>
             </div>
           </div>
           <button v-for="task in rows" :key="task.taskId" class="domain-list-item" type="button" :aria-pressed="selected?.taskId === task.taskId" @click="selectedId = task.taskId">
@@ -380,8 +391,8 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
               <span>{{ t('tasks.deadline') }} · {{ formatDate(locale, selected.deadlineMs) }}</span>
             </div>
             <details v-if="selected.job?.prompt" class="domain-details" :open="selected.status === 'pending'"><summary>{{ t('tasks.prompt') }}</summary><RawContent :text="selected.job.prompt" /></details>
-            <label v-if="selected.approvalId && selected.job?.modelEgress"><input v-model="approvalConfirmed" type="checkbox" /> {{ t('tasks.sessionApproval') }}</label>
-            <div class="domain-actions">
+            <label v-if="nativeSessions && selected.approvalId && selected.job?.modelEgress"><input v-model="approvalConfirmed" type="checkbox" /> {{ t('tasks.sessionApproval') }}</label>
+            <div v-if="nativeSessions" class="domain-actions">
               <button v-if="selected.status === 'pending' && selected.approvalId && !selected.repairPlan" class="domain-button" data-tone="brand" type="button" :disabled="busy || Boolean(selected.job?.modelEgress && !approvalConfirmed)" @click="approve(selected)">{{ t('common.approve') }}</button>
               <button v-if="selected.job && ['pending', 'queued', 'running'].includes(selected.status)" class="domain-button" data-tone="err" type="button" :disabled="busy" @click="change(selected, 'cancel')">{{ t('tasks.cancelTask') }}</button>
               <button v-if="selected.job && selected.status === 'failed'" class="domain-button" type="button" :disabled="busy" @click="change(selected, 'retry')">{{ t('tasks.retryTask') }}</button>
@@ -394,19 +405,19 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
                 <span>{{ formatDate(locale, run.startedAt ?? run.queuedAt) }}</span><span class="domain-badge">{{ t(taskStatus(run.status)) }}</span>
               </div>
               <div v-for="receipt in run.receipts" :key="receipt.evidenceSha256" class="domain-muted domain-wrap">{{ receipt.deviceId }} · {{ t(taskStatus(receipt.status)) }} · {{ formatDate(locale, receipt.receivedAt) }}</div>
-              <button v-if="run.status === 'unknown' && selected.job && !selected.event && !selected.branch && !selected.repairPlan" class="domain-button" type="button" :disabled="busy" @click="change(selected, 'reconcile', run.executionId)">{{ t('tasks.checkTask') }}</button>
+              <button v-if="nativeSessions && run.status === 'unknown' && selected.job && !selected.event && !selected.branch && !selected.repairPlan" class="domain-button" type="button" :disabled="busy" @click="change(selected, 'reconcile', run.executionId)">{{ t('tasks.checkTask') }}</button>
             </div>
           </template>
         </article>
       </div>
     </template>
     <article v-else class="sh-card domain-section">
-      <header class="domain-header"><h2>{{ t('tasks.rules') }}</h2><button v-if="automation" class="domain-button" type="button" @click="edit()"><CalendarClock :size="15" />{{ t('tasks.addIdle') }}</button></header>
+      <header class="domain-header"><h2>{{ t('tasks.rules') }}</h2><button v-if="nativeSessions && automation" class="domain-button" type="button" @click="edit()"><CalendarClock :size="15" />{{ t('tasks.addIdle') }}</button></header>
       <p v-if="automationError" class="domain-error" role="alert">{{ publicError(locale, automationError) }}</p>
       <p v-else-if="automationLoading && !automation" class="domain-muted" role="status">{{ t('common.loading') }}</p>
       <div v-else-if="!automation?.rules.length" class="domain-empty-box">
         <p>{{ t('tasks.emptyRules') }}</p>
-        <button v-if="automation" class="domain-button" data-tone="brand" type="button" @click="edit()"><CalendarClock :size="15" />{{ t('tasks.addIdle') }}</button>
+        <button v-if="nativeSessions && automation" class="domain-button" data-tone="brand" type="button" @click="edit()"><CalendarClock :size="15" />{{ t('tasks.addIdle') }}</button>
       </div>
       <div
         v-for="item in automation?.rules"
@@ -415,13 +426,13 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
         class="run-card domain-stack"
         :class="{ 'rule-highlighted': highlightedRuleId === item.id }"
       >
-        <div class="domain-row domain-split task-wrap-row"><h3>{{ item.id }}</h3><span class="domain-badge" :data-tone="item.approved ? 'ok' : 'warn'">{{ t(item.approved ? 'common.on' : 'status.pending') }}</span></div>
+        <div class="domain-row domain-split task-wrap-row"><h3>{{ item.id }}</h3><span class="domain-badge" :data-tone="item.approved ? 'ok' : 'warn'">{{ t(item.needsReapproval ? 'tasks.staleRule' : item.approved ? 'common.on' : 'common.off') }}</span></div>
         <p class="domain-muted domain-wrap">{{ t(ruleLabels[item.source.kind]) }} · {{ item.repositoryId }} · {{ item.targetRef }}</p>
         <p v-if="item.source.kind === 'cron'" class="domain-muted">{{ item.source.expression }} · {{ item.source.timezone }}</p>
         <p v-if="item.source.kind === 'idle_quota_window'" class="domain-muted">{{ item.source.deviceId }} · {{ item.source.profileId }} · {{ item.source.minimumRemainingPercent }}%</p>
         <div class="domain-actions">
-          <button class="domain-button" type="button" :disabled="busy" @click="changeRule(item)">{{ t(item.approved ? 'common.off' : 'common.approve') }}</button>
-          <button v-if="item.source.kind === 'idle_quota_window'" class="domain-button" type="button" :disabled="busy" @click="edit(item)">{{ t('tasks.editIdle') }}</button>
+          <button class="domain-button" type="button" :disabled="busy" @click="changeRule(item)">{{ t(item.needsReapproval ? 'tasks.reapprove' : item.approved ? 'common.off' : 'common.approve') }}</button>
+          <button v-if="nativeSessions && item.source.kind === 'idle_quota_window'" class="domain-button" type="button" :disabled="busy" @click="edit(item)">{{ t('tasks.editIdle') }}</button>
         </div>
       </div>
       <template v-if="automation?.records.length">
@@ -436,7 +447,7 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
     <div class="domain-actions">
       <RouterLink class="domain-button" to="/tasks/automation">{{ t('tasks.advanced') }}</RouterLink>
     </div>
-    <dialog ref="createDialog" class="domain-dialog" :aria-label="t('tasks.create')" @close="onCreateDialogClose" @cancel="onCreateDialogClose">
+    <dialog v-if="nativeSessions" ref="createDialog" class="domain-dialog" :aria-label="t('tasks.create')" @close="onCreateDialogClose" @cancel="onCreateDialogClose">
       <form class="domain-section" @submit.prevent="create">
         <h2>{{ t('tasks.create') }}</h2>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
@@ -464,7 +475,7 @@ const tabLabels = { all: 'tasks.all', approvals: 'tasks.approvals', rules: 'task
         </div>
       </form>
     </dialog>
-    <dialog ref="ruleDialog" class="domain-dialog task-rule-dialog" :aria-label="t(editingRule ? 'tasks.editIdle' : 'tasks.addIdle')" @close="onRuleDialogClose" @cancel="onRuleDialogClose">
+    <dialog v-if="nativeSessions" ref="ruleDialog" class="domain-dialog task-rule-dialog" :aria-label="t(editingRule ? 'tasks.editIdle' : 'tasks.addIdle')" @close="onRuleDialogClose" @cancel="onRuleDialogClose">
       <form class="domain-section" @submit.prevent="saveRule">
         <h2>{{ t(editingRule ? 'tasks.editIdle' : 'tasks.addIdle') }}</h2>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>

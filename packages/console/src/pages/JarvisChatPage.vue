@@ -50,15 +50,21 @@ import { RouterLink, routeLocationKey, routerKey } from 'vue-router'
 import { WEB_CHAT_TITLE_LIMIT, WEB_SESSION_ID_PATTERN } from '../../../plugin-sdk/contracts/jarvisWeb'
 import {
   inspectWebChatAttachment,
+  readStandardWebChatAttachment,
+  standardWebChatAttachmentFormat,
+  WEB_CHAT_FILE_ACCEPT,
   WEB_CHAT_MAX_ATTACHMENTS,
   WEB_CHAT_MAX_FILE_BYTES,
+  WEB_CHAT_MAX_MESSAGE_CHARS,
   WEB_CHAT_MAX_REQUEST_BYTES,
+  WEB_CHAT_MAX_TEXT_BYTES,
   WEB_CHAT_MAX_TEXT_CHARS,
   webChatAttachmentKind,
   webChatRequestSize
 } from '../../../plugin-sdk/contracts/jarvisWebAttachments'
 import JarvisVoiceBar from '../components/JarvisVoiceBar.vue'
 import HesperaMark from '../components/HesperaMark.vue'
+import PlatformToolDialog from '../components/PlatformToolDialog.vue'
 import { ApiError } from '../lib/api'
 import { clientId } from '../lib/clientId'
 import { copyText as copyToClipboard } from '../lib/copyText'
@@ -66,10 +72,14 @@ import { errorText, useOpsResource } from '../lib/operations'
 import { useUiPreferences } from '../shared-ui'
 import {
   approveJarvisAction,
+  bindJarvisSession,
   fetchJarvisApprovals,
   fetchJarvisEvents,
   fetchJarvisMessages,
   fetchJarvisSessions,
+  fetchJarvisTurnStatus,
+  fetchJarvisWorkspaceCapabilities,
+  jarvisChatErrorMessage,
   rejectJarvisAction,
   renameJarvisSession,
   streamJarvisChat,
@@ -87,6 +97,7 @@ import {
   defaultSession,
   jarvisChatWorkspace,
   mergeTimeline,
+  rebindChatTurn,
   type ApprovalAction,
   type ApprovalDecision,
   type ApprovalPreview,
@@ -94,7 +105,8 @@ import {
   type AssistantTurn,
   type DraftAttachment,
   type SessionView,
-  type TimelineMessage
+  type TimelineMessage,
+  type TurnRecovery
 } from '../lib/jarvisChatState'
 import { parseMarkdownBlocks } from '../lib/jarvisMarkdown'
 import {
@@ -129,7 +141,7 @@ interface VoiceTimeline {
   }
 }
 
-const maxMessageLength = 32000
+const maxMessageLength = WEB_CHAT_MAX_MESSAGE_CHARS
 const historyPageSize = 100
 const syncInterval = 5000
 const reconciliationInterval = 30000
@@ -139,9 +151,8 @@ const eventLimit = 50
 const { locale } = useUiPreferences()
 const isEn = computed(() => locale.value === 'en-US')
 const tr = (zh: string, en: string) => (isEn.value ? en : zh)
-const prompts = computed(() => isEn.value
-  ? ['Check server status', 'Inspect NAS storage', 'Review pending approvals']
-  : ['检查服务器状态', '查看 NAS 磁盘', '查看待审批操作'])
+const prompts = computed(() => [tr('帮我整理一份待办清单', 'Help me organize a to-do list'),
+  tr('帮我总结一段文字', 'Help me summarize a passage')])
 const toolStatuses = computed(() => ({
   running: { label: tr('运行中', 'Running'), type: 'info' },
   succeeded: { label: tr('已完成', 'Completed'), type: 'success' },
@@ -219,14 +230,23 @@ const renaming = ref(false)
 const titleError = ref('')
 
 watch(sessions.data, (page) => {
-  if (page) for (const item of page.sessions) knownSessions.set(item.sessionId, item)
+  if (page) for (const item of page.sessions) rememberSession(item)
 })
 
 const approvals = useOpsResource((signal) => fetchJarvisApprovals(true, { signal }))
 const events = useOpsResource((signal) => fetchJarvisEvents(eventLimit, { signal }))
 const settings = useOpsResource((signal) => fetchJarvisSettings({ signal }))
 const catalog = useOpsResource((signal) => fetchJarvisPersonas({ signal }))
+const capabilities = useOpsResource((signal) => fetchJarvisWorkspaceCapabilities({ signal }))
+const standardAttachments = computed(() => capabilities.data.value?.attachmentProfile === 'standard')
+const toolDialog = ref<InstanceType<typeof PlatformToolDialog>>()
+const toolSuggestions = computed(() => ([
+  { id: 'tools.search', label: tr('搜索网页', 'Search the web') },
+  { id: 'tools.images.generation', label: tr('生成图片', 'Generate an image') },
+  { id: 'tools.images.edit', label: tr('编辑图片', 'Edit an image') },
+] as const).filter(tool => capabilities.data.value?.builtInTools?.includes(tool.id)))
 const personaSettings = shallowRef<JarvisSettingsSnapshot>()
+const sessionBindings = reactive(new Map<string, { personaId: string; revision: number }>())
 const savingPersona = ref(false)
 const personaNames = computed(
   () => new Map(catalog.data.value?.personas.map(({ id, name }) => [id, name]))
@@ -242,7 +262,7 @@ const globalPersonaName = computed(() => {
   return id === 'default' ? 'Hespera' : id
 })
 const personaOptions = computed(() => [
-  { value: '', label: isEn.value ? `Follow global default (${globalPersonaName.value})` : `跟随全局默认（${globalPersonaName.value}）` },
+  ...(sessionBindings.size ? [] : [{ value: '', label: isEn.value ? `Follow global default (${globalPersonaName.value})` : `跟随全局默认（${globalPersonaName.value}）` }]),
   ...Array.from(personaNames.value, ([value, label]) => ({ value, label }))
 ])
 
@@ -381,8 +401,24 @@ const recentEvents = computed(() => {
 let approvalsRefreshQueued = false
 
 function sessionPersonaId(sessionId: string) {
+  const current = sessionBindings.get(sessionId)
+  if (current) return current.personaId
   const bindings = personaSettings.value?.personaBindings?.sessionPersonas
   return bindings && Object.hasOwn(bindings, sessionId) ? bindings[sessionId] : ''
+}
+
+function rememberBinding(id: string, personaId: string | undefined, revision: number | undefined) {
+  if (personaId && revision !== undefined && revision >= (sessionBindings.get(id)?.revision ?? 0)) {
+    const binding = { personaId, revision }
+    sessionBindings.set(id, binding)
+    const recovery = sessionViews.get(id)?.recovery
+    if (recovery) recovery.input = rebindChatTurn(recovery.input, binding)
+  }
+}
+
+function rememberSession(item: JarvisSessionSummary) {
+  knownSessions.set(item.sessionId, item)
+  rememberBinding(item.sessionId, item.personaId, item.bindingRevision)
 }
 
 function sessionPersonaName(sessionId: string) {
@@ -416,11 +452,18 @@ function saveSessionPersona(
 async function switchSessionPersona(personaId: string) {
   const snapshot = personaSettings.value
   const id = activeSessionId.value
-  if (!snapshot || savingPersona.value || stream.value || personaId === selectedPersonaId.value)
-    return
+  const binding = sessionBindings.get(id)
+  if (savingPersona.value || stream.value || personaId === selectedPersonaId.value) return
+  if (!binding && (sessionBindings.size || !snapshot)) return
   savingPersona.value = true
   try {
-    try {
+    if (binding) {
+      const result = await bindJarvisSession(id, personaId, binding.revision, { signal: pageRequests.signal })
+      const updated = result.sessions.find(item => item.sessionId === id)
+      if (updated) rememberBinding(id, updated.personaId, updated.revision)
+      void sessions.refresh()
+      void loadHistory(id)
+    } else if (snapshot) try {
       personaSettings.value = await saveSessionPersona(snapshot, id, personaId)
     } catch (cause) {
       if (!(cause instanceof ApiError) || cause.status !== 409 || leaving) throw cause
@@ -429,13 +472,14 @@ async function switchSessionPersona(personaId: string) {
       personaSettings.value = latest
       personaSettings.value = await saveSessionPersona(latest, id, personaId)
     }
-    if (!leaving) toast.success(personaId ? '会话人设已更新' : '会话已跟随全局默认人设')
+    if (!leaving) toast.success(personaId ? tr('会话人设已更新', 'Session persona updated') : tr('会话已跟随全局默认人设', 'Session follows the global persona'))
   } catch (cause) {
     if (!leaving && cause instanceof ApiError && cause.status === 409) {
-      toast.error('设置已再次更新，请重试切换人设。')
-      void settings.refresh()
+      toast.error(tr('会话已变更，请重试切换人设。', 'This chat changed. Try switching the persona again.'))
+      if (binding) void loadHistory(id)
+      else void settings.refresh()
     } else if (!leaving) {
-      toast.error(`保存会话人设失败。${errorText(cause)}`)
+      toast.error(tr('保存会话人设失败。', 'Unable to save the session persona.') + errorText(cause))
     }
   } finally {
     savingPersona.value = false
@@ -522,7 +566,8 @@ async function loadHistory(id: string) {
     do {
       const page = await fetchJarvisMessages(id, historyPageSize, { signal, afterSeq })
       if (signal.aborted || view.historyEpoch !== epoch) return
-      if (page.session) knownSessions.set(id, page.session)
+      if (page.session) rememberSession(page.session)
+      rememberBinding(id, page.personaId, page.bindingRevision)
       if (id !== activeSessionId.value && view.initialized) {
         view.unreadReminders += page.messages.filter(({ seq, notification }) =>
           seq > view.latestSeq && notification?.kind === 'reminder'
@@ -589,7 +634,7 @@ async function loadMoreSessions() {
   try {
     const page = await fetchJarvisSessions({ signal: controller.signal, cursor, q: searchQuery.value })
     if (controller.signal.aborted) return
-    for (const item of page.sessions) knownSessions.set(item.sessionId, item)
+    for (const item of page.sessions) rememberSession(item)
     moreSessions.value = [...moreSessions.value, ...page.sessions]
     cursorOverride.value = page.nextCursor ?? null
   } catch (error) {
@@ -656,7 +701,7 @@ async function saveTitle() {
   try {
     const result = await renameJarvisSession(id, title, { signal: pageRequests.signal })
     if (leaving) return
-    knownSessions.set(id, result.session)
+    rememberSession(result.session)
     if (id === activeSessionId.value) editingTitle.value = false
     void sessions.refresh()
   } catch (error) {
@@ -929,6 +974,7 @@ function removeFile(index: number) {
 }
 
 function isImage(file: File) {
+  if (standardAttachments.value) return standardWebChatAttachmentFormat(file.name)?.startsWith('image/')
   return webChatAttachmentKind(file.name, file.type) === 'image'
 }
 
@@ -938,10 +984,11 @@ function encodeAttachment(file: File): Promise<JarvisChatAttachment> {
     reader.onerror = () => reject(reader.error ?? new Error('读取附件失败'))
     reader.onload = () => {
       const dataUrl = String(reader.result)
+      const standard = standardAttachments.value ? standardWebChatAttachmentFormat(file.name) : undefined
       resolve({
-        kind: webChatAttachmentKind(file.name, file.type),
+        kind: standard ? (standard.startsWith('image/') ? 'image' : 'file') : webChatAttachmentKind(file.name, file.type),
         name: file.name,
-        ...(file.type ? { mime: file.type } : {}),
+        ...(standard || file.type ? { mime: standard || file.type } : {}),
         base64: dataUrl.slice(dataUrl.indexOf(',') + 1)
       })
     }
@@ -956,15 +1003,27 @@ function prepareFiles(view: SessionView) {
 }
 
 async function prepareFile(item: DraftAttachment) {
+  const standard = standardAttachments.value
+  const format = standard ? standardWebChatAttachmentFormat(item.file.name) : undefined
+  if (standard && !format) {
+    item.error = tr('请选择 PNG、JPEG 或受支持的 UTF-8 文本文件。', 'Choose a PNG, JPEG, or supported UTF-8 text file.')
+    return
+  }
+  if (format === 'text/plain' && item.file.size > WEB_CHAT_MAX_TEXT_BYTES) {
+    item.error = tr('UTF-8 文本附件最多 16,384 个字符。', 'UTF-8 text attachments can contain up to 16,384 characters.')
+    return
+  }
   if (item.file.size > WEB_CHAT_MAX_FILE_BYTES) {
-    item.error = '文件超过 1.5 MiB，请移除或缩小后重新添加'
+    item.error = tr('文件超过 1.5 MiB，请缩小或移除。', 'This file exceeds 1.5 MiB. Reduce its size or remove it.')
     return
   }
   item.reading = true
   try {
     const input = await encodeAttachment(item.file)
-    const inspection = inspectWebChatAttachment(input)
-    if (!inspection) throw new Error('无法处理此附件，请移除或转换格式')
+    const inspection = standard
+      ? readStandardWebChatAttachment(item.file.name, Uint8Array.from(atob(input.base64 ?? ''), byte => byte.charCodeAt(0)))
+      : inspectWebChatAttachment(input)
+    if (!inspection) throw new Error(tr('附件内容无效，请检查格式、编码和大小。', 'Check the attachment format, encoding, and size.'))
     item.input = input
     item.metadata = inspection.metadata
   } catch (error) {
@@ -973,6 +1032,13 @@ async function prepareFile(item: DraftAttachment) {
     item.reading = false
   }
 }
+
+watch(standardAttachments, () => {
+  for (const view of sessionViews.values()) {
+    view.files = view.files.map(({ file }) => ({ file }))
+    prepareFiles(view)
+  }
+})
 
 function attachmentAccess(attachment: JarvisChatAttachmentDto) {
   switch (attachment.status) {
@@ -991,10 +1057,12 @@ function draftAccess(item: DraftAttachment, index: number) {
 
 function chatInput(view: SessionView, sessionId: string, clientTurnId: string) {
   const attachments = view.files.flatMap((file) => file.input ? [file.input] : [])
+  const binding = sessionBindings.get(sessionId)
   return {
     sessionId,
     clientTurnId,
     text: view.draft.trim() || '请查看附件',
+    ...(binding ? binding : {}),
     ...(attachments.length ? { attachments } : {})
   }
 }
@@ -1147,7 +1215,8 @@ function createFrameHandler(view: SessionView, id: string, assistant: AssistantM
         refreshLiveApprovals()
         break
       case 'error':
-        response.note = frame.message
+        response.status = 'failed'
+        response.note = jarvisChatErrorMessage(locale.value, frame.code, frame.message || tr('对话请求未完成。', 'The chat request did not complete.'))
         break
       case 'skipped':
         response.note = frame.reason
@@ -1261,13 +1330,13 @@ async function send() {
   if (attachmentProblem.value) return
 
   const input = chatInput(view, id, clientId())
-  const controller = new AbortController()
-  view.generation = controller
-  view.composerError = ''
-  let accepted = false
+  const previous = view.recovery
+  if (previous && previous.input.text === input.text &&
+      JSON.stringify(previous.input.attachments) === JSON.stringify(input.attachments)) {
+    await checkTurnStatus()
+    return
+  }
   const time = Date.now()
-  const assistant = createAssistantMessage(time, sessionPersonaName(id))
-  assistant.clientTurnId = input.clientTurnId
   const user = reactive<TimelineMessage>({
     id: clientId(),
     role: 'user',
@@ -1277,6 +1346,57 @@ async function send() {
     blocks: parseMarkdownBlocks(input.text),
     attachments: view.files.flatMap((file) => file.metadata ? [file.metadata] : [])
   })
+  await runChat(view, { input, user }, true)
+}
+
+async function checkTurnStatus() {
+  const view = session.value
+  const recovery = view.recovery
+  if (!recovery || recovery.checking || view.generation) return
+  const { sessionId, clientTurnId } = recovery.input
+  recovery.checking = true
+  recovery.note = ''
+  try {
+    const status = await fetchJarvisTurnStatus(sessionId, clientTurnId, { signal: pageRequests.signal })
+    if (view.recovery !== recovery) return
+    recovery.status = status
+    if (status.state === 'complete') {
+      view.recovery = undefined
+      view.live = view.live.filter(item => item.clientTurnId !== clientTurnId)
+      await loadHistory(sessionId)
+    } else if (status.retryable) {
+      recovery.note = tr('可以重试这条消息。', 'This message can be retried.')
+    } else if (status.errorCode || status.state === 'inflight') {
+      recovery.note = jarvisChatErrorMessage(locale.value, status.errorCode ?? 'turn_inflight', '')
+    }
+  } catch (cause) {
+    if (!leaving) recovery.note = tr('无法查询对话状态，请稍后再查。', 'Turn status is unavailable. Check again shortly.')
+  } finally { recovery.checking = false }
+}
+
+async function retryTurn() {
+  const view = session.value
+  const recovery = view.recovery
+  if (!recovery?.status?.retryable || recovery.checking || view.generation || savingPersona.value) return
+  recovery.input = rebindChatTurn(recovery.input, sessionBindings.get(recovery.input.sessionId))
+  const draft = chatInput(view, recovery.input.sessionId, recovery.input.clientTurnId)
+  const matchesDraft = draft.text === recovery.input.text &&
+    JSON.stringify(draft.attachments) === JSON.stringify(recovery.input.attachments)
+  await runChat(view, recovery, matchesDraft)
+}
+
+async function runChat(view: SessionView, recovery: TurnRecovery, clearDraft: boolean) {
+  const { input, user } = recovery
+  const id = input.sessionId
+  const controller = new AbortController()
+  view.generation = controller
+  view.composerError = ''
+  recovery.status = undefined
+  recovery.note = undefined
+  let accepted = false
+  let uncertain = false
+  const assistant = createAssistantMessage(Date.now(), sessionPersonaName(id))
+  assistant.clientTurnId = input.clientTurnId
   const { applyFrame, flushDeltas } = createFrameHandler(view, id, assistant, user)
   try {
     await streamJarvisChat(
@@ -1285,10 +1405,13 @@ async function send() {
         onAccepted() {
           if (controller.signal.aborted) return
           accepted = true
+          view.live = view.live.filter(item => item.clientTurnId !== input.clientTurnId)
           appendLiveMessages(view, user, assistant)
           view.title ||= input.text.replace(/\s+/gu, ' ').slice(0, WEB_CHAT_TITLE_LIMIT)
-          view.draft = ''
-          view.files = []
+          if (clearDraft) {
+            view.draft = ''
+            view.files = []
+          }
           if (!leaving && id === activeSessionId.value) void scrollToLatest(true)
         },
         onEvent: applyFrame
@@ -1306,6 +1429,7 @@ async function send() {
           ? '服务端拒收：消息与附件的完整请求超出限制。草稿和附件已保留。'
           : `服务端拒收，草稿和附件已保留。${errorText(error)}`
       } else {
+        uncertain = true
         view.composerError = '未收到接收确认。草稿和附件已保留，请先查看会话记录再重发。'
       }
     }
@@ -1314,8 +1438,11 @@ async function send() {
     if (accepted) {
       finishAssistantTurn(assistant.turn, controller.signal.aborted, '对话流已断开，未收到完成回执')
     } else if (controller.signal.aborted) {
+      uncertain = true
       view.composerError = '已停止等待接收确认，草稿和附件已保留。'
     }
+    if (assistant.turn.status === 'finished') view.recovery = undefined
+    else if (capabilities.data.value?.turnStatus && (accepted || uncertain)) view.recovery = recovery
     view.generation = undefined
     if (!leaving) {
       void sessions.refresh()
@@ -1455,14 +1582,17 @@ onBeforeUnmount(() => {
           :aria-label="tr('当前会话人设', 'Session persona')"
           :value="selectedPersonaId"
           :options="personaOptions"
-          :loading="settings.loading.value || savingPersona"
-          :disabled="!personaSettings || savingPersona || Boolean(stream)"
-          :title="settings.error.value || undefined"
+          :loading="(sessionBindings.size ? session.loading : settings.loading.value) || savingPersona"
+          :disabled="!(sessionBindings.size ? sessionBindings.has(activeSessionId) : personaSettings) || savingPersona || Boolean(stream)"
+          :title="(sessionBindings.size ? catalog.error.value : settings.error.value) || undefined"
           :consistent-menu-width="false"
           @update:value="switchSessionPersona"
         />
       </div>
       <div class="toolbar-actions">
+        <RouterLink :to="{ path: '/workspace', query: { session: activeSessionId } }" class="toolbar-link" :aria-label="tr('在工作台继续', 'Continue in workspace')" :title="tr('在工作台继续', 'Continue in workspace')">
+          <MessageSquare :size="15" aria-hidden="true" /><span>{{ tr('工作台', 'Workspace') }}</span>
+        </RouterLink>
         <RouterLink to="/personas" class="toolbar-link" :aria-label="tr('人设与绑定', 'Personas & bindings')" :title="tr('人设与绑定', 'Personas & bindings')">
           <Sparkles :size="15" aria-hidden="true" /><span>{{ tr('人设', 'Personas') }}</span>
         </RouterLink>
@@ -1859,6 +1989,22 @@ onBeforeUnmount(() => {
               @click="choosePrompt(prompt)"
               >{{ prompt }}</NButton
             >
+            <NButton v-for="tool in toolSuggestions" :key="tool.id" size="small" secondary round
+              @click="toolDialog?.open(tool.id)">{{ tool.label }}</NButton>
+            <NButton v-if="capabilities.data.value?.approvals?.list" size="small" secondary round @click="openDrawer('approvals')">
+              {{ tr('查看待审批操作', 'Review pending approvals') }}
+            </NButton>
+            <NButton v-if="capabilities.data.value?.reminders?.createInChat" size="small" secondary round
+              @click="choosePrompt(tr('请帮我设置一个提醒', 'Help me set a reminder'))">{{ tr('设置提醒', 'Set a reminder') }}</NButton>
+          </div>
+          <div v-if="session.recovery && !stream" class="composer-actions">
+            <NButton size="small" secondary :loading="session.recovery.checking" @click="checkTurnStatus">
+              {{ tr('查询发送状态', 'Check turn status') }}
+            </NButton>
+            <NButton v-if="session.recovery.status?.retryable" size="small" secondary :disabled="savingPersona" @click="retryTurn">
+              {{ tr('重试上一条消息', 'Retry the same message') }}
+            </NButton>
+            <span v-if="session.recovery.note" role="status">{{ session.recovery.note }}</span>
           </div>
           <ul v-if="session.files.length" class="composer-attachments" :aria-label="tr('附件读取范围', 'Attachment access')">
             <li v-for="(item, index) in session.files" :key="fileKey(item)">
@@ -1893,7 +2039,7 @@ onBeforeUnmount(() => {
             {{ session.composerError || attachmentProblem }}
           </p>
           <div class="composer-actions">
-            <input ref="attachmentInput" type="file" multiple hidden @change="addFiles" />
+            <input ref="attachmentInput" type="file" multiple hidden :accept="standardAttachments ? WEB_CHAT_FILE_ACCEPT : undefined" @change="addFiles" />
             <NButton
               size="small"
               quaternary
@@ -1946,6 +2092,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
+    <PlatformToolDialog v-if="toolSuggestions.length" ref="toolDialog" />
     <NDrawer v-model:show="drawerOpen" placement="right" width="min(440px, 100vw)">
       <NDrawerContent :title="tr('实时态势与审批', 'Live status & approvals')" closable>
         <NTabs v-model:value="drawerTab" type="line" animated>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { jargonPattern } from './publicJargon'
+import { visibleNavigationSections } from './shellNavigation'
 import {
   navigation,
   workspaceFeatureEntries,
@@ -10,6 +11,17 @@ import {
 } from './navigation'
 
 describe('standalone workspace navigation', () => {
+  it('shows optional shell links only for advertised operations', () => {
+    const paths = (operations: readonly string[]) => visibleNavigationSections(operation => operations.includes(operation))
+      .flatMap(section => section.links.flatMap(link => [link.to, ...link.children?.map(child => child.to) ?? []]))
+    expect(paths([])).toContain('/models')
+    for (const absent of ['/tokens', '/observe', '/projects']) expect(paths([])).not.toContain(absent)
+    expect(paths(['tokens.summary'])).toContain('/tokens')
+    expect(paths(['observe.read'])).toContain('/observe')
+    expect(paths(['projects.read'])).toContain('/projects')
+    expect(paths(['observe.host', 'tokens.read', 'projects.change'])).toEqual(paths([]))
+  })
+
   it('keeps phase and contract codes out of both languages without matching ordinary words', () => {
     const internal = new RegExp(jargonPattern, 'iu')
     for (const value of ['P3.5-7', 'P3.5-E14', '设计 D4', 'E501', 'L2_CONFIRM_REQUIRED', 'foo_E9']) {

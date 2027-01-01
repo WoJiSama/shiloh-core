@@ -140,10 +140,10 @@ function setScene(scene: typeof scenes[number], event: Event) {
         <button v-if="data" class="domain-button" data-tone="brand" type="button" @click="open('api')"><Plus :size="15" />{{ t('models.addApi') }}</button>
       </div>
     </header>
-    <div class="domain-metrics">
+    <div v-if="data?.managedBy !== 'platform'" class="domain-metrics">
       <button v-for="tile in quotaTiles" :key="tile.id" class="domain-list-item quota-filter" type="button" :aria-pressed="filter === tile.id" @click="filter = filter === tile.id ? undefined : tile.id">
         <QuotaRing :value="tileQuota(data, tile.id)" :label="t(tile.label)" :tone="tile.tone" />
-        <span><strong>{{ t(tile.label) }}</strong><span class="domain-muted quota-caption">{{ t(tile.id === 'api' ? 'models.monthly' : 'overview.remaining') }}</span></span>
+        <span><strong>{{ t(tile.label) }}</strong><span class="domain-muted quota-caption">{{ t(tile.id === 'api' && !data?.dailyBudgets ? 'models.monthly' : 'overview.remaining') }}</span></span>
       </button>
     </div>
     <PlatformAccountPool />

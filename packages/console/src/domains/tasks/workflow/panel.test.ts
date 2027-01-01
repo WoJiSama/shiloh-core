@@ -46,19 +46,38 @@ test('moving a trigger to manual mode clears the previous schedule', async () =>
   })
 })
 
-test('run details use the frozen graph and route a decision to the specific paused step', async () => {
+test.each(['paused', 'deadline', 'stopped'])('frozen graph offers accounting for an unknown step when %s', async mode => {
   const run: WorkflowRun = {
-    id: 'run', graph, workflowId: graph.id, hash: 'sha', grantGeneration: 1, status: 'PAUSED', createdMs: 0,
+    id: 'run', graph, workflowId: graph.id, hash: 'sha', grantGeneration: 1, status: mode === 'stopped' ? 'STOPPED' : 'PAUSED', createdMs: 0,
+    ...(mode === 'deadline' ? { pauseReason: 'deadline' as const } : {}),
     deadlineMs: 5000, steps: [{ id: 'step', nodeId: 'cli', state: 'UNKNOWN', inputIds: [], output: { changedFiles: ['source.ts'] } }],
     loopCounts: {}, budgetUsed: 1, dispatchedSteps: 1,
   }
   const view = mount(WorkflowPanel, { props: { graph: { ...graph, nodes: [] }, selected: 'cli', running: true, run, en: true, dark: false } })
   expect(view.text()).toContain('source.ts')
   expect(view.find(select('cli-permission')).exists()).toBe(false)
+  expect(view.find(select('decision-retry')).exists()).toBe(false)
+  expect(view.find(select('decision-stop')).exists()).toBe(mode !== 'stopped')
   await view.get(select('decision-mark_not_executed')).trigger('click')
   await view.get(select('watch-open')).trigger('click')
   expect(view.emitted('decide')).toEqual([[{ action: 'mark_not_executed', stepId: 'step' }]])
   expect(view.emitted('watch')).toEqual([['cli']])
+  expect(view.find(select('decision-settle_executed_failure')).exists()).toBe(true)
+  await view.setProps({ run: { ...run, steps: [{ ...run.steps[0]!, lateFailure: true }] } })
+  expect(view.text()).toContain('A failure receipt arrived late')
+  expect(view.find(select('decision-mark_not_executed')).exists()).toBe(false)
+  await view.get(select('decision-settle_executed_failure')).trigger('click')
+  expect(view.emitted('decide')?.at(-1)).toEqual([{ action: 'settle_executed_failure', stepId: 'step' }])
+  await view.setProps({ run: { ...run, steps: [{ ...run.steps[0]!, lateSuccess: true }] } })
+  expect(view.find(select('decision-settle_executed_failure')).exists()).toBe(false)
+  expect(view.find(select('decision-mark_not_executed')).exists()).toBe(false)
+  if (mode === 'paused') {
+    expect(view.find(select('decision-settle_late_success')).exists()).toBe(false)
+    expect(view.text()).toContain('Stop the run')
+  } else {
+    await view.get(select('decision-settle_late_success')).trigger('click')
+    expect(view.emitted('decide')?.at(-1)).toEqual([{ action: 'settle_late_success', stepId: 'step' }])
+  }
 })
 
 test('watch buffers discard duplicates and older epochs, report gaps, and enforce bounds', () => {
