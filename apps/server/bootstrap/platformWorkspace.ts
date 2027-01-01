@@ -4,6 +4,8 @@ import { copyFile, lstat, mkdir, open, readdir, rename, rmdir, unlink, readFile 
 import os from 'node:os'
 import path from 'node:path'
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
+import type { WorkflowRun } from '../../../packages/core/contracts/workflows.js'
+import { requireHost, type HostFence } from '../../../packages/core/storage-sql/execution/infrastructure/platformHost.js'
 import { ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import { platformHostActor, type HostActorOptions } from './platformHostActor.js'
 import { safeRepositoryText } from './repositoryGit.js'
@@ -19,6 +21,9 @@ const runIdentifier = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const statusReady = 'idle'
 const slotAvailable = (status: string) => status === statusReady || status === 'dirty'
+const busySlots = ['active', 'initializing', 'merging', 'reviewing', 'reassigning', 'expiring', 'cleaning']
+const recoverableSlot = (status: string) => ['unknown', 'creating', 'quarantined', ...busySlots].includes(status)
+const workspaceProcess = randomUUID()
 const tables = {
   repository: 'project_repositories', workspace: 'project_workspaces', slot: 'project_slots', operation: 'project_operations',
 } as const
@@ -29,8 +34,15 @@ type Repository = { repositoryId: string; remote: string; basis: string; baselin
   identity?: string; bare?: true; sourceIdentity?: string; sourceKey?: string }
 type Project = { projectId: string; repositoryIds: string[]; assetRepositoryId?: string }
 type Checkout = { repositoryId: string; root: string; branch: string; basis: string }
+type SlotHolder = { hostId: string; ownerUserId: string; generation: number } | { processId: string }
 type Slot = { slotId: string; projectId: string; runId: string; childId?: string; root: string; repositories: Checkout[];
-  initialized?: true; assetSha256?: string; relocatedRepositoryIds?: string[] }
+  initialized?: true; assetSha256?: string; relocatedRepositoryIds?: string[]; archivedInPlace?: true; holder?: SlotHolder }
+type RecoveryIssue = 'active' | 'directoryMissing' | 'directoryUnverified' | 'checkoutMissing' |
+  'checkoutUnverified' | 'gitBusy' | 'windowsBusy' | 'contextUnverified'
+type RecoveryCheckout = {
+  repositoryId: string; issue?: RecoveryIssue; head?: string; changes?: string[]; changeCount?: number; unpushed?: boolean
+}
+const activePreparations = new WeakMap<SqlDatabase, Map<string, Set<string>>>()
 type Cleanup = { slotId: string; slotVersion: number; fingerprint: string; dirty: boolean; expiresAt: number }
 type FactsProposal = { projectId: string; architecture: string; expectedRevision: number; kind: 'facts' }
 type LessonProposal = { projectId: string; summary: string; criteria: { repositoryId: string; path: string; keywords: string[] }; kind: 'lesson' }
@@ -46,6 +58,7 @@ type Options = HostActorOptions & {
   env: NodeJS.ProcessEnv
   scope: DataScope
   now?: () => number
+  hostFence?: HostFence
   contextProvider?: WorkspaceContextProvider
   allowsText?: (text: string) => boolean
   /** Optional additional host admission check for external processes on Windows. */
@@ -95,10 +108,17 @@ export function createPlatformWorkspaceService(options: Options) {
   const now = options.now ?? Date.now
   const owner = [scope.tenantId, scope.ownerUserId] as const
   const access = platformHostActor(options, scope)
+  const host = options.hostFence
+  const holder: SlotHolder = host
+    ? { hostId: host.hostId, ownerUserId: host.hostScope?.ownerUserId ?? scope.ownerUserId, generation: host.generation }
+    : { processId: workspaceProcess }
   const ownerDirectory = hash(JSON.stringify(owner)).slice(0, 32)
   const documents = new ScopedDocuments(db, scope)
   const coordinatorMerges = new Map<string, Promise<unknown>>()
   const preparations = new Map<string, Promise<Slot>>()
+  const preparing = activePreparations.get(db) ?? new Map<string, Set<string>>()
+  activePreparations.set(db, preparing)
+  const preparationKey = (projectId: string, run: string) => JSON.stringify([...owner, projectId, run.toLowerCase()])
   const scanCandidates = new Map<string, { repositoryId: string; location: string; identity: string; expiresAt: number }>()
   const scopeFilter = 'tenant_id=? AND owner_user_id=?'
   function requireWorkspace() {
@@ -123,9 +143,9 @@ export function createPlatformWorkspaceService(options: Options) {
     const rows = await db.query<RecordRow>(`SELECT record_id,state_code,revision_no,updated_ms,payload_json FROM ${table} WHERE ${scopeFilter} ORDER BY updated_ms,record_id`, owner)
     return rows.map(row => parse<T>(row))
   }
-  async function insert<T>(table: Table, recordId: string, status: string, data: T) {
+  async function insert<T>(table: Table, recordId: string, status: string, data: T, sql: SqlExecutor = db) {
     const updatedMs = now()
-    await db.execute(`INSERT INTO ${table} (tenant_id,owner_user_id,actor_user_id,record_id,state_code,revision_no,updated_ms,payload_json) VALUES (?,?,?,?,?,?,?,?)`,
+    await sql.execute(`INSERT INTO ${table} (tenant_id,owner_user_id,actor_user_id,record_id,state_code,revision_no,updated_ms,payload_json) VALUES (?,?,?,?,?,?,?,?)`,
       [...owner, scope.actorUserId, recordId, status, 1, updatedMs, JSON.stringify(data)])
     return { id: recordId, status, revision: 1, updatedMs, data }
   }
@@ -135,6 +155,14 @@ export function createPlatformWorkspaceService(options: Options) {
       [scope.actorUserId, status, current.revision + 1, updatedMs, JSON.stringify(data), ...owner, current.id, current.revision, current.status])
     if (changed !== 1) throw new Error('workspace_operation_conflict')
     return { id: current.id, status, revision: current.revision + 1, updatedMs, data }
+  }
+  function withoutHolder(slot: Slot) {
+    const { holder: _holder, ...data } = slot
+    return data
+  }
+  function changeSlot(row: RecordData<Slot>, status: string, data = row.data, sql: SqlExecutor = db) {
+    return change(tables.slot, row, status,
+      status === 'creating' || busySlots.includes(status) ? data : withoutHolder(data), sql)
   }
   async function globalManagedRoot() {
     if (!env.SHILOH_WORKSPACE_MANAGED_ROOT) throw new Error('workspace_managed_root_unconfigured')
@@ -186,7 +214,7 @@ export function createPlatformWorkspaceService(options: Options) {
     return { repositoryId, remote, basis, ...(baseline ? { baseline } : {}) }
   }
   function slotView(slot: Slot) {
-    const { root, repositories, ...data } = slot
+    const { root, repositories, holder: _holder, ...data } = slot
     return { ...data, ...(access.trusted ? { root } : {}), repositories: repositories.map(({ root: checkoutRoot, ...checkout }) =>
       ({ ...checkout, ...(access.trusted ? { root: checkoutRoot } : {}) })) }
   }
@@ -395,32 +423,46 @@ export function createPlatformWorkspaceService(options: Options) {
 
   async function acquire(row: RecordData<Slot>, status: string) {
     if (!slotAvailable(row.status)) throw new Error('workspace_slot_unavailable')
-    return change(tables.slot, row, status)
+    return db.transaction(async tx => {
+      if (host) await requireHost(tx, scope, host, now())
+      return changeSlot(row, status, { ...row.data, holder }, tx)
+    }, { mode: 'write' })
   }
-  async function validateSlot(row: RecordData<Slot>) {
-    const currentProject = await required<Project>(tables.workspace, row.data.projectId)
+  async function validateSlotRoot(row: RecordData<Slot>, createOwnerRoot = true) {
     const slot = row.data
-    const managed = await managedRoot()
+    const projectId = id(slot.projectId)
+    const run = runId(slot.runId)
+    const childId = slot.childId === undefined ? undefined : id(slot.childId)
+    const currentProject = await required<Project>(tables.workspace, projectId)
+    const managed = createOwnerRoot ? await managedRoot() : await ownerRoot(await globalManagedRoot(), false)
     const root = path.join(managed, slot.projectId + '-' + slot.runId + (slot.childId ? '-subtask-' + slot.childId : ''))
-    if (!samePath(root, slot.root) || slot.slotId !== slotKey(slot.projectId, slot.runId, slot.childId) ||
+    if (!samePath(root, slot.root) || row.id !== slot.slotId || slot.slotId !== slotKey(projectId, run, childId) ||
         JSON.stringify(slot.repositories.map(repo => repo.repositoryId)) !== JSON.stringify(currentProject.data.repositoryIds)) {
       throw new Error('workspace_slot_binding_mismatch')
     }
     await safePath(root, 'directory')
-    return Promise.all(slot.repositories.map(async checkout => {
-      const bound = await repository(checkout.repositoryId)
-      if (!samePath(checkout.root, path.join(root, checkout.repositoryId)) ||
-          checkout.branch !== branchName(slot.runId, slot.childId) || !shaPattern.test(checkout.basis)) {
-        throw new Error('workspace_checkout_binding_mismatch')
-      }
-      const state = await verifyWorktreePath(checkout.root, bound.git, checkout.branch)
-      return { checkout, ...bound, ...state }
-    }))
+    return root
+  }
+  async function validateCheckout(slot: Slot, root: string, checkout: Checkout) {
+    if (!samePath(checkout.root, path.join(root, id(checkout.repositoryId))) ||
+        checkout.branch !== branchName(slot.runId, slot.childId) || !shaPattern.test(checkout.basis)) {
+      throw new Error('workspace_checkout_binding_mismatch')
+    }
+    const bound = await repository(checkout.repositoryId)
+    const state = await verifyWorktreePath(checkout.root, bound.git, checkout.branch)
+    return { checkout, ...bound, ...state }
+  }
+  async function validateSlot(row: RecordData<Slot>) {
+    const root = await validateSlotRoot(row)
+    return Promise.all(row.data.repositories.map(checkout => validateCheckout(row.data, root, checkout)))
+  }
+  async function proveWindowsIdle(root: string) {
+    return process.platform !== 'win32' || await verifyWindowsWorkspaceIdle(root) &&
+      (!options.verifyWindowsIdle || await options.verifyWindowsIdle(root))
   }
   async function reuseSlot(row: RecordData<Slot>, requireIdleProof = false) {
     const entries = await validateSlot(row)
-    if (requireIdleProof && process.platform === 'win32' && (!await verifyWindowsWorkspaceIdle(row.data.root) ||
-        (options.verifyWindowsIdle && !await options.verifyWindowsIdle(row.data.root)))) {
+    if (requireIdleProof && !await proveWindowsIdle(row.data.root)) {
       throw new Error('workspace_windows_idle_unverified')
     }
     return entries
@@ -468,8 +510,19 @@ export function createPlatformWorkspaceService(options: Options) {
     if (existing && (existing.data.runId !== run || existing.data.root !== root ||
         JSON.stringify(existing.data.repositories) !== JSON.stringify(data.repositories))) throw new Error('workspace_slot_binding_mismatch')
     const previousRelocated = new Set(existing?.data.relocatedRepositoryIds)
-    const creating = existing ? await change(tables.slot, existing, 'creating', data) : await insert(tables.slot, slotId, 'creating', data)
+    const prepKey = preparationKey(projectId, run)
+    const reservations = preparing.get(prepKey) ?? new Set<string>()
+    if (reservations.has(slotId)) throw new Error('workspace_slot_unavailable')
+    reservations.add(slotId)
+    preparing.set(prepKey, reservations)
+    let creating: RecordData<Slot> | undefined
     try {
+      creating = await db.transaction(async tx => {
+        if (host) await requireHost(tx, scope, host, now())
+        const creatingData = { ...data, holder }
+        return existing ? changeSlot(existing, 'creating', creatingData, tx) :
+          insert(tables.slot, slotId, 'creating', creatingData, tx)
+      }, { mode: 'write' })
       if (existing?.status !== 'reused-partial') await mkdir(root, { mode: 0o700 })
       await safePath(root, 'directory')
       const reused = !existing && !input.fresh && !childId ? await reuseCleanCheckout(creating) : new Set<string>()
@@ -490,12 +543,15 @@ export function createPlatformWorkspaceService(options: Options) {
         } else await workspaceGit(source.git.root, ['worktree', 'add', '-b', branch, '--', checkout.root, checkout.basis])
       }
       await validateSlot(creating)
-      const ready = await change(tables.slot, creating, await slotCondition(creating))
+      const ready = await changeSlot(creating, await slotCondition(creating))
       await expireCleanSlots(ready.id).catch(() => {})
       return ready.data
     } catch (error) {
-      await change(tables.slot, creating, 'unknown').catch(() => {})
+      if (creating) await changeSlot(creating, 'unknown').catch(() => {})
       throw error
+    } finally {
+      reservations.delete(slotId)
+      if (!reservations.size) preparing.delete(prepKey)
     }
   }
 
@@ -555,26 +611,32 @@ export function createPlatformWorkspaceService(options: Options) {
         worktreeRoot: selected.checkout.root,
         childId,
         context,
-        check: async () => { if (released) return false; await validateSlot(active); return true },
+        check: async () => {
+          if (released) return false
+          if (host) await requireHost(db, scope, host, now())
+          await validateSlot(active)
+          return true
+        },
         release: async (unknown: boolean) => {
           if (released) return
           released = true
+          if (host) await requireHost(db, scope, host, now())
           if(!unknown && temporary) {
             try {
               await detachGenerated(active)
               const {assetSha256:_digest,initialized:_init,...data}=active.data
               const candidate={...active,data}
               const settled=(await inspectSlot(candidate,true,false)).dirty?'dirty':statusReady
-              await change(tables.slot,active,settled,data)
-            } catch { await change(tables.slot,active,'unknown') }
+              await changeSlot(active, settled, data)
+            } catch { await changeSlot(active, 'unknown') }
             return
           }
           const settled = unknown ? 'unknown' : await slotCondition(active).catch(() => 'unknown')
-          await change(tables.slot, active, settled)
+          await changeSlot(active, settled)
         },
       }
     } catch (error) {
-      await change(tables.slot, active, row.status).catch(() => {})
+      await changeSlot(active, row.status).catch(() => {})
       throw error
     }
   }
@@ -711,8 +773,8 @@ export function createPlatformWorkspaceService(options: Options) {
           throw new Error('workspace_merge_conflict')
         })).trim()
         if (!shaPattern.test(tree)) throw new Error('workspace_merge_unverified')
-        mergedHead = (await workspaceGit(target, ['-c', 'user.name=Shiloh', '-c', 'user.email=workspace@shiloh.invalid',
-          'commit-tree', tree, '-p', taskHead, '-p', childHead, '-m', 'Merge reviewed Shiloh subtask'])).trim()
+        mergedHead = (await workspaceGit(target, ['-c', 'user.name=Hespera', '-c', 'user.email=workspace@shiloh.invalid',
+          'commit-tree', tree, '-p', taskHead, '-p', childHead, '-m', 'Merge reviewed Hespera subtask'])).trim()
         if (!shaPattern.test(mergedHead) ||
             (await verifyWorktreePath(target, taskRepo.git, taskRepo.checkout.branch)).head !== taskHead ||
             (await verifyWorktreePath(childRepo.checkout.root, childRepo.git, childRepo.checkout.branch)).head !== childHead ||
@@ -724,13 +786,13 @@ export function createPlatformWorkspaceService(options: Options) {
         await workspaceGit(target, ['-c', 'merge.autostash=false', 'merge', '--ff-only', '--no-overwrite-ignore', mergedHead], signal)
         if ((await verifyWorktreePath(target, taskRepo.git, taskRepo.checkout.branch)).head !== mergedHead) throw new Error('workspace_merge_unverified')
       }
-      await change(tables.slot, lockedChild, await slotCondition(lockedChild))
+      await changeSlot(lockedChild, await slotCondition(lockedChild))
       lockedChild = undefined
-      await change(tables.slot, lockedTask, await slotCondition(lockedTask))
+      await changeSlot(lockedTask, await slotCondition(lockedTask))
       return { slotId: task.id, childSlotId: child.id, repositoryId, head: mergedHead }
     } catch (error) {
-      if (lockedChild) await change(tables.slot, lockedChild, child.status).catch(() => {})
-      await change(tables.slot, lockedTask, mutating ? 'unknown' : task.status).catch(() => {})
+      if (lockedChild) await changeSlot(lockedChild, child.status).catch(() => {})
+      await changeSlot(lockedTask, mutating ? 'unknown' : task.status).catch(() => {})
       throw error
     }
   }
@@ -765,11 +827,11 @@ export function createPlatformWorkspaceService(options: Options) {
         await mountWorkspaceAssets(entry.checkout.root, { ...manifest, repositoryId: entry.checkout.repositoryId }, context)
         await workspaceGit(entry.checkout.root, ['check-ignore', '--quiet', '--', workspaceAssetNamespace + '/manifest.json'])
       }
-      await change(tables.slot, locked, 'dirty', { ...row.data, initialized: true, assetSha256: hash(JSON.stringify(context)) })
+      await changeSlot(locked, 'dirty', { ...row.data, initialized: true, assetSha256: hash(JSON.stringify(context)) })
       const buckets = (['rules', 'architecture', 'toolMemory', 'taskContext'] as const).filter(key => context[key]?.length)
       return { slotId: row.id, buckets, suggestions: buckets.length ? [] : ['Add reviewed Git rules or workspace architecture.'] }
     } catch (error) {
-      await change(tables.slot, locked, await slotCondition(locked).catch(() => 'unknown')).catch(() => {})
+      await changeSlot(locked, await slotCondition(locked).catch(() => 'unknown')).catch(() => {})
       throw error
     }
   }
@@ -836,26 +898,159 @@ export function createPlatformWorkspaceService(options: Options) {
     return await regularTree(directory,0) && (await safePath(directory,'directory')).identity === pin.identity
   }
 
+  async function checkoutChanges(entry: Awaited<ReturnType<typeof validateCheckout>>) {
+    const changes = (await workspaceStatus(entry.checkout.root, true)).split('\0').filter(Boolean)
+    const remote = entry.head === entry.checkout.basis ? 'basis' :
+      (await workspaceGit(entry.checkout.root, ['for-each-ref', '--count=1', '--contains', entry.head, '--format=%(refname)', 'refs/remotes/origin'])).trim()
+    return { changes, unpushed: !remote }
+  }
+
   async function inspectSlot(row: RecordData<Slot>, requireIdleProof: boolean, fingerprintContent = requireIdleProof) {
     const entries = await reuseSlot(row, requireIdleProof)
     const details = []
+    const indexes = []
     let cached = false
     for (const entry of entries) {
+      const state = await checkoutChanges(entry)
       const changes: string[] = []
-      for (const change of (await workspaceStatus(entry.checkout.root, true)).split('\0').filter(Boolean)) {
+      for (const change of state.changes) {
         if (!fingerprintContent && await trustedCache(entry.checkout.root, change)) cached = true
         else changes.push(change)
       }
-      const remote = entry.head === entry.checkout.basis ? 'basis' :
-        (await workspaceGit(entry.checkout.root, ['for-each-ref', '--count=1', '--contains', entry.head, '--format=%(refname)', 'refs/remotes/origin'])).trim()
-      const unpushed = !remote
-      details.push({ repositoryId: entry.checkout.repositoryId, head: entry.head, changes, unpushed })
+      details.push({ repositoryId: entry.checkout.repositoryId, head: entry.head, changes, unpushed: state.unpushed })
+      if (fingerprintContent) indexes.push(hash(await workspaceGit(entry.checkout.root, ['ls-files', '--stage', '-z'])))
     }
     const rootEntries = await readdir(row.data.root)
     const extras = rootEntries.filter(name => !row.data.repositories.some(repo => name === repo.repositoryId))
     const dirty = details.some(entry => entry.unpushed || entry.changes.length) || extras.length > 0
-    return { entries, details, extras, dirty, cached, fingerprint: hash(JSON.stringify([details, extras,
+    return { entries, details, extras, dirty, cached, fingerprint: hash(JSON.stringify([details, extras, indexes,
       fingerprintContent && dirty ? await contentFingerprint(row.data) : ''])) }
+  }
+
+  async function holderActive(slot: Slot, sql: SqlExecutor) {
+    const owner = slot.holder
+    if (!owner) return false
+    if ('processId' in owner) return owner.processId === workspaceProcess
+    return !!await sql.one(`SELECT host_id FROM sql_platform_host WHERE ${scopeFilter}
+      AND host_id=? AND generation_no=? AND expires_at>?`,
+    [scope.tenantId, owner.ownerUserId, owner.hostId, owner.generation, now()])
+  }
+
+  async function relatedWorkActive(target: RecordData<Slot>, sql: SqlExecutor = db) {
+    const slot = target.data
+    if (preparing.get(preparationKey(slot.projectId, slot.runId))?.size) return true
+    if (coordinatorMerges.has(slotKey(slot.projectId, slot.runId))) return true
+    const workflow = await sql.one<{ state_code: string; run_json: string }>(`SELECT state_code,run_json FROM workflow_runs
+      WHERE ${scopeFilter} AND run_id=?`, [...owner, slot.runId])
+    if (workflow) {
+      if (workflow.state_code === 'RUNNING' && !busySlots.includes(target.status)) return true
+      const run = JSON.parse(workflow.run_json) as Pick<WorkflowRun, 'steps'>
+      const at = now()
+      if (run.steps?.some(step =>
+        (step.mergeState === 'reviewing' && (step.mergeLeaseUntilMs ?? 0) > at) ||
+        (step.state === 'RUNNING' && (step.leaseUntilMs ?? 0) > at))) return true
+    }
+    const executions = await sql.query<{ task_json: string }>(`SELECT t.task_json FROM sql_exec_runs r JOIN sql_exec_tasks t
+      ON t.tenant_id=r.tenant_id AND t.owner_user_id=r.owner_user_id AND t.task_id=r.task_id
+      WHERE r.tenant_id=? AND r.owner_user_id=? AND r.execution_state IN ('queued','running')`, owner)
+    if (executions.some(({ task_json }) => JSON.parse(task_json).correlationId?.toLowerCase() === slot.runId.toLowerCase())) return true
+    const activeStatuses = [...busySlots, 'creating']
+    const held = await sql.query<{ payload_json: string }>(`SELECT payload_json FROM ${tables.slot}
+      WHERE ${scopeFilter} AND state_code IN (${activeStatuses.map(() => '?').join(',')})`, [...owner, ...activeStatuses])
+    for (const row of held) {
+      const candidate = JSON.parse(row.payload_json) as Slot
+      if (candidate.projectId === slot.projectId && candidate.runId.toLowerCase() === slot.runId.toLowerCase() &&
+          await holderActive(candidate, sql)) return true
+    }
+    return false
+  }
+
+  function visibleRecoveryPaths(paths: string[]) {
+    return paths.slice(0, 100).filter(value => value.length <= 512 && !/[\u0000-\u001f\u007f\ufffd]/u.test(value) &&
+      safeRepositoryText(value) && options.allowsText?.(value) !== false)
+  }
+
+  async function inspectRecovery(row: RecordData<Slot>) {
+    if (!recoverableSlot(row.status)) throw new Error('workspace_slot_unavailable')
+    const issues: RecoveryIssue[] = []
+    const repositories: RecoveryCheckout[] = []
+    let fileCount = 0
+    let files: string[] = []
+    const slot = row.data
+    if (await relatedWorkActive(row)) issues.push('active')
+    else {
+      let root: string | undefined
+      try { root = await validateSlotRoot(row, false) }
+      catch (error) { issues.push(missing(error) ? 'directoryMissing' : 'directoryUnverified') }
+      if (root) {
+        const rootNames = await readdir(root).catch(() => undefined)
+        if (!rootNames) issues.push('directoryUnverified')
+        else {
+          const extras = rootNames.filter(name => !slot.repositories.some(repo => name === repo.repositoryId))
+          fileCount = extras.length
+          files = visibleRecoveryPaths(extras)
+        }
+        if (!await proveWindowsIdle(root).catch(() => false)) issues.push('windowsBusy')
+        for (const checkout of slot.repositories) {
+          const repositoryId = checkout.repositoryId
+          let entry: Awaited<ReturnType<typeof validateCheckout>>
+          try {
+            entry = await validateCheckout(slot, root, checkout)
+            const { changes, unpushed } = await checkoutChanges(entry)
+            await checkGitIdle(entry.gitDirectory, entry.git.common)
+            repositories.push({ repositoryId, head: entry.head, unpushed, changeCount: changes.length,
+              changes: visibleRecoveryPaths(changes) })
+          } catch (error) {
+            const issue = error instanceof Error && error.message === 'workspace_git_busy' ? 'gitBusy' :
+              missing(error) ? 'checkoutMissing' : 'checkoutUnverified'
+            repositories.push({ repositoryId, issue })
+            continue
+          }
+          if (slot.initialized) {
+            try {
+              const context = await readWorkspaceAssets(checkout.root, { ...mountManifest(slot), repositoryId })
+              if (slot.assetSha256 && hash(JSON.stringify(context)) !== slot.assetSha256) throw new Error('workspace_assets_review_changed')
+            } catch { issues.push('contextUnverified') }
+          }
+        }
+        if (slot.initialized) {
+          try {
+            const context = await readWorkspaceAssets(root, mountManifest(slot))
+            if (slot.assetSha256 && hash(JSON.stringify(context)) !== slot.assetSha256) throw new Error('workspace_assets_review_changed')
+          } catch { issues.push('contextUnverified') }
+        }
+      }
+    }
+    const allVerified = issues.length === 0 && repositories.every(repo => !repo.issue)
+    const hasChanges = fileCount > 0 || repositories.some(repo => repo.unpushed || repo.changeCount)
+    return { ...slotView(slot), status: row.status, revision: row.revision, updatedMs: row.updatedMs,
+      issues: [...new Set(issues)], repositories, files, fileCount,
+      dirty: hasChanges ? true : allVerified ? false : null, canReconcile: allVerified,
+      canArchive: !issues.includes('active') && !issues.includes('windowsBusy') && !repositories.some(repo => repo.issue === 'gitBusy'),
+    }
+  }
+
+  async function inspectSlotRecovery(slotId: string) {
+    return inspectRecovery(await required<Slot>(tables.slot, id(slotId)))
+  }
+
+  async function applySlotRecovery(input: { slotId: string; revision: unknown; decision: unknown; confirmed: unknown }) {
+    confirmed(input.confirmed)
+    if (input.decision !== 'reconcile' && input.decision !== 'archive') throw new Error('workspace_action_invalid')
+    const row = await required<Slot>(tables.slot, id(input.slotId))
+    if (row.revision !== input.revision) throw new Error('workspace_recovery_stale')
+    const review = await inspectRecovery(row)
+    const archiving = input.decision === 'archive'
+    if (archiving ? !review.canArchive : !review.canReconcile) throw new Error('workspace_recovery_blocked')
+    // Keep damaged checkouts and Git registrations in place. Even a partial checkout may contain an irreplaceable index.
+    const status = archiving ? 'archived' : review.dirty ? 'dirty' : statusReady
+    const next = archiving ? { ...row.data, archivedInPlace: true as const } : row.data
+    await db.transaction(async tx => {
+      if (host) await requireHost(tx, scope, host, now())
+      if (await relatedWorkActive(row, tx)) throw new Error('workspace_recovery_blocked')
+      await changeSlot(row, status, next, tx)
+    }, { mode: 'write' })
+    return { slotId: row.id, status, ...(archiving ? { archivedInPlace: true } : {}) }
   }
 
   async function contentFingerprint(slot: Slot) {
@@ -917,7 +1112,7 @@ export function createPlatformWorkspaceService(options: Options) {
         if (!snapshot || snapshot.dirty || (snapshot.cached && held.data.projectId !== newSlot.data.projectId) ||
             hasChildren(held, await list<Slot>(tables.slot)) ||
             snapshot.entries.some(repo => repo.head !== repo.checkout.basis)) {
-          await change(tables.slot, held, snapshot?.dirty ? 'dirty' : candidate.status)
+          await changeSlot(held, snapshot?.dirty ? 'dirty' : candidate.status)
           continue
         }
         const relocated = new Set<string>()
@@ -932,11 +1127,11 @@ export function createPlatformWorkspaceService(options: Options) {
         }
         const full = relocated.size === held.data.repositories.length
         if (full) await rmdir(held.data.root)
-        await change(tables.slot, held, full ? 'reused' : 'reused-partial',
+        await changeSlot(held, full ? 'reused' : 'reused-partial',
           { ...held.data, relocatedRepositoryIds: [...relocated] })
         return relocated
       } catch (error) {
-        await change(tables.slot, held, moved ? 'unknown' : candidate.status).catch(() => {})
+        await changeSlot(held, moved ? 'unknown' : candidate.status).catch(() => {})
         if (moved) throw error
       }
     }
@@ -962,7 +1157,7 @@ export function createPlatformWorkspaceService(options: Options) {
         if (snapshot.dirty || snapshot.cached || snapshot.entries.some(repo => repo.head !== repo.checkout.basis) ||
             (await list<Slot>(tables.slot)).some(child => child.data.childId && child.data.projectId === row.data.projectId &&
               child.data.runId === row.data.runId && child.status !== 'archived')) {
-          await change(tables.slot, held, snapshot.dirty ? 'dirty' : statusReady)
+          await changeSlot(held, snapshot.dirty ? 'dirty' : statusReady)
           continue
         }
         for (const repo of snapshot.entries) {
@@ -971,10 +1166,10 @@ export function createPlatformWorkspaceService(options: Options) {
           await workspaceGit(repo.git.root, ['worktree', 'remove', '--', repo.checkout.root])
         }
         await rmdir(held.data.root)
-        await change(tables.slot, held, 'expired-clean')
+        await changeSlot(held, 'expired-clean')
         expired.push(row.id)
       } catch {
-        await change(tables.slot, held, removing ? 'unknown' : row.status).catch(() => {})
+        await changeSlot(held, removing ? 'unknown' : row.status).catch(() => {})
       }
     }
     return { expired }
@@ -1061,6 +1256,7 @@ export function createPlatformWorkspaceService(options: Options) {
         operation.data.expiresAt < now()) throw new Error('workspace_cleanup_preview_invalid')
     const row = await required<Slot>(tables.slot, id(input.slotId))
     if (row.revision !== operation.data.slotVersion) throw new Error('workspace_cleanup_preview_stale')
+    if (await relatedWorkActive(row)) throw new Error('workspace_slot_unavailable')
     const locked = await acquire(row, 'cleaning')
     let consuming: RecordData<Cleanup> | undefined
     let mutating = false
@@ -1072,10 +1268,20 @@ export function createPlatformWorkspaceService(options: Options) {
       consuming = await change(tables.operation, operation, 'cleanup-in-progress')
       if (snapshot.dirty) archive = await archiveSlot(locked, snapshot)
       if ((await snapshotSlot(locked)).fingerprint !== snapshot.fingerprint) throw new Error('workspace_cleanup_preview_stale')
+      const worktreeArchive = archive ? path.join(archive, 'worktrees') : undefined
+      if (worktreeArchive) {
+        await mkdir(worktreeArchive, { mode: 0o700 })
+        await safePath(worktreeArchive, 'directory')
+      }
       mutating = true
       for (const entry of snapshot.entries) {
         await verifyWorktreePath(entry.checkout.root, entry.git, entry.checkout.branch)
-        await workspaceGit(entry.git.root, ['worktree', 'remove', ...(archive ? ['--force'] : []), '--', entry.checkout.root])
+        if (worktreeArchive) {
+          // Moving through Git retains the real index, staged-only blobs and worktree admin state.
+          await safePath(worktreeArchive, 'directory')
+          await workspaceGit(entry.git.root, ['worktree', 'move', '--', entry.checkout.root,
+            path.join(worktreeArchive, entry.checkout.repositoryId)])
+        } else await workspaceGit(entry.git.root, ['worktree', 'remove', '--', entry.checkout.root])
       }
       if ((await readdir(row.data.root)).length === 0) await rmdir(row.data.root)
       else if (archive) {
@@ -1083,12 +1289,12 @@ export function createPlatformWorkspaceService(options: Options) {
         await safePath(archive, 'directory')
         await rename(row.data.root, path.join(archive, 'retained-root'))
       } else throw new Error('workspace_cleanup_root_changed')
-      await change(tables.slot, locked, 'archived')
+      await changeSlot(locked, 'archived')
       await change(tables.operation, consuming, 'cleanup-completed')
       return { slotId: row.id, status: 'archived', ...(archive && access.trusted ? { archive } : {}),
         ...(archive && !access.trusted ? { archiveCreated: true } : {}) }
     } catch (error) {
-      await change(tables.slot, locked, mutating ? 'unknown' : row.status).catch(() => {})
+      await changeSlot(locked, mutating ? 'unknown' : row.status).catch(() => {})
       if (consuming) await change(tables.operation, consuming, 'cleanup-failed').catch(() => {})
       throw error
     }
@@ -1210,6 +1416,9 @@ export function createPlatformWorkspaceService(options: Options) {
         expectedTaskHead: sha(value.expectedTaskHead), expectedChildHead: sha(value.expectedChildHead), confirmed: value.confirmed })
       case 'previewCleanup': return previewCleanup(id(value.slotId))
       case 'applyCleanup': return applyCleanup({ slotId: id(value.slotId), token: text(value.token, 128), archive: value.archive })
+      case 'inspectSlotRecovery': return inspectSlotRecovery(id(value.slotId))
+      case 'applySlotRecovery': return applySlotRecovery({ slotId: id(value.slotId), revision: value.revision,
+        decision: value.decision, confirmed: value.confirmed })
       case 'listCleanupCandidates': return listCleanupCandidates()
       case 'expireCleanSlots': return expireCleanSlots()
       case 'listProposals': return listProposals(id(value.projectId))
@@ -1225,5 +1434,5 @@ export function createPlatformWorkspaceService(options: Options) {
   }
   return { action, view, registerRepository, scanRepository, bindRepository, cloneRepository, registerWorkspace, prepareRun,
     getRun, resolveCliWorkspace, reviewSubtask, mergeSubtask, previewCleanup, applyCleanup, initializeWorkspace, listCleanupCandidates,
-    expireCleanSlots, listProposals, proposeProjectFacts, proposeRepositoryLesson, decideWorkspaceProposal }
+    expireCleanSlots, inspectSlotRecovery, applySlotRecovery, listProposals, proposeProjectFacts, proposeRepositoryLesson, decideWorkspaceProposal }
 }

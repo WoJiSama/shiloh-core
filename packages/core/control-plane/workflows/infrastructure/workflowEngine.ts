@@ -23,12 +23,13 @@ type StoredRun = { request_hash: string; run_json: string }
 type Options = {
   now?: () => number
   policy?: (tx:SqlExecutor) => Promise<{mode:ExecutionMode;revision:number}>
-  persistRun?: (tx:SqlExecutor,scope:DataScope,run:WorkflowRun,initial:boolean) => Promise<void>
+  persistRun?: (tx:SqlExecutor,scope:DataScope,run:WorkflowRun,initial:boolean,nowMs:number) => Promise<void>
   leaseMs?: number
   authorizer?: Authorizer & { assertCurrent?(tx: SqlExecutor, scope: AuthorizationContext): Promise<void> }
   /** Borrow the same SQL transaction for a durable dispatch intent and execution/lease locks. */
-  onClaimTx?: (tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim) => Promise<void>
-  onCompleteTx?: (tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim, result: WorkflowCompletion) => Promise<void>
+  onReconcileTx?: (tx: SqlExecutor, scope: DataScope, runId: string, step: WorkflowStep, decision: WorkflowDecision, nowMs: number) => Promise<void>
+  onClaimTx?: (tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim, nowMs: number) => Promise<void>
+  onCompleteTx?: (tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim, result: WorkflowCompletion, nowMs: number) => Promise<{ outcome: 'settled' | 'expired_unknown' }>
 }
 
 const filter = 'tenant_id=? AND owner_user_id=?'
@@ -137,7 +138,7 @@ function finishNode(run: WorkflowRun, step: WorkflowStep) {
   sendEdges(run, step, run.graph.edges.filter(edge => edge.from === step.nodeId))
 }
 
-function finishCli(run: WorkflowRun, step: WorkflowStep, success: boolean) {
+function finishAction(run: WorkflowRun, step: WorkflowStep, success: boolean) {
   const node = nodeFor(run, step)
   const loop = loopEdges(run.graph).find(edge => edge.from === node.id && edge.to === node.id)
   if (!loop || (success && step.output?.verdict === 'PASS')) {
@@ -195,9 +196,19 @@ function updateStatus(run: WorkflowRun) {
   else run.status = 'RUNNING'
 }
 
+export function expiredMerge(step: WorkflowStep, now: number) {
+  // Older reviewing rows have no deadline. They require fresh human confirmation too.
+  return step.mergeState === 'reviewing' && (step.mergeLeaseUntilMs ?? 0) <= now
+}
+
 function expire(run: WorkflowRun, now: number) {
   for (const step of run.steps) {
     if (step.state === 'RUNNING' && step.leaseUntilMs! <= now) step.state = 'UNKNOWN'
+    if (expiredMerge(step, now)) {
+      step.mergeState = 'expired'
+      delete step.mergeApproved
+      delete step.mergeLeaseUntilMs
+    }
   }
   if ((run.status === 'RUNNING' || run.status === 'PAUSED') && now >= run.deadlineMs) run.pauseReason = 'deadline'
 }
@@ -287,6 +298,18 @@ function claimView(run: WorkflowRun, step: WorkflowStep): WorkflowClaim {
     ...(sessionRef && step.phase !== 'plan' ? { sessionRef } : {}) }
 }
 
+/** A read-side hint only. claim() still checks policy, leases and eligibility under lock. */
+export function workflowNeedsDispatch(run: WorkflowRun, now: number) {
+  if (run.status === 'STOPPED' || run.status === 'SUCCEEDED') return false
+  if (run.steps.some(step => expiredMerge(step, now) || step.state === 'RUNNING' && step.leaseUntilMs! <= now)) return true
+  if (run.pauseReason) return false
+  if (now >= run.deadlineMs || run.steps.some(step => step.mergeApproved && step.mergeState === 'pending')) return true
+  if (!run.steps.some(step => step.state === 'READY')) return false
+  const loops = loopEdges(run.graph)
+  const forward = run.graph.edges.filter(edge => !loops.includes(edge))
+  return run.steps.some(step => step.state === 'READY' && !upstreamLive(run, step, forward))
+}
+
 export class WorkflowEngine {
   private readonly now: () => number
   private readonly leaseMs: number
@@ -324,8 +347,8 @@ export class WorkflowEngine {
       (locked ? executor.forUpdate : ''), [...ownerKey(scope), runId])
   }
 
-  private async writeRun(tx: SqlExecutor, scope: DataScope, run: WorkflowRun) {
-    await this.options.persistRun?.(tx,scope,run,false)
+  private async writeRun(tx: SqlExecutor, scope: DataScope, run: WorkflowRun, now: number) {
+    await this.options.persistRun?.(tx,scope,run,false,now)
     await tx.execute('UPDATE workflow_runs SET actor_user_id=?,state_code=?,run_json=? WHERE ' +
       filter + ' AND run_id=?', [scope.actorUserId, run.status, JSON.stringify(run), ...ownerKey(scope), run.id])
   }
@@ -453,7 +476,7 @@ export class WorkflowEngine {
       } else if (input.bindings!==undefined || input.mode!==undefined) reject('Convert legacy graph first')
       enqueue(run, run.graph.nodes.find(node => node.kind === 'trigger')!.id, undefined)
       advance(run, definition, now)
-      await this.options.persistRun?.(tx,scope,run,true)
+      await this.options.persistRun?.(tx,scope,run,true,now)
       await tx.execute('INSERT INTO workflow_runs (tenant_id,owner_user_id,actor_user_id,run_id,workflow_id,request_hash,state_code,run_json,created_ms) VALUES (?,?,?,?,?,?,?,?,?)',
         [...scopeKey(scope), requestId, workflowId, requestHash, run.status, JSON.stringify(run), now])
       return run
@@ -472,7 +495,7 @@ export class WorkflowEngine {
   async getRun(scope: WorkflowScope, runId: string) {
     const observed = await this.accessRun(scope, runId, 'read')
     const now = this.now()
-    if (observed.steps.some(step => step.state === 'RUNNING' && step.leaseUntilMs! <= now) ||
+    if (observed.steps.some(step => expiredMerge(step, now) || step.state === 'RUNNING' && step.leaseUntilMs! <= now) ||
         ((observed.status === 'RUNNING' || observed.status === 'PAUSED') && !observed.pauseReason && now >= observed.deadlineMs)) {
       return this.changeRun(scope, runId, 'read', run => { updateStatus(run); return run })
     }
@@ -502,7 +525,7 @@ export class WorkflowEngine {
       await this.expireTx(tx, scope, run, now)
       await this.checkPolicy(tx,run,definition)
       const result = await change(run, definition, now, tx)
-      if (JSON.stringify(run)!==row.run_json) await this.writeRun(tx, scope, run)
+      if (JSON.stringify(run)!==row.run_json) await this.writeRun(tx, scope, run, now)
       return result
     })
   }
@@ -526,7 +549,7 @@ export class WorkflowEngine {
     const timedOut = run.steps.filter(step => step.state === 'RUNNING' && step.leaseUntilMs! <= now)
     expire(run, now)
     for (const step of timedOut) {
-      await this.options.onCompleteTx?.(tx, scope, claimView(run, step), { leaseId: step.leaseId!, status: 'unknown' })
+      await this.options.onCompleteTx?.(tx, scope, claimView(run, step), { leaseId: step.leaseId!, status: 'unknown' }, now)
     }
   }
 
@@ -567,7 +590,7 @@ export class WorkflowEngine {
         run.dispatchedSteps++
         run.budgetUsed += cost
         updateStatus(run)
-        await this.options.onClaimTx?.(tx, scope, claim)
+        await this.options.onClaimTx?.(tx, scope, claim, now)
         return claim
       }
     })
@@ -599,29 +622,32 @@ export class WorkflowEngine {
       const binding=run.plan.bindings[step.childLaneId]!
       if(binding.kind!=='cli'||!binding.repositoryId) throw new WorkflowError('conflict')
       step.mergeState='reviewing'
+      step.mergeLeaseUntilMs=Math.min(run.deadlineMs,now+120_000)
       step.mergeAttempt=(step.mergeAttempt??0)+1
       return {projectId:run.plan.projectId,runId,stepId:step.id,childId:step.childId,repositoryId:binding.repositoryId,
-        attempt:step.mergeAttempt,deadline:run.deadlineMs}
+        attempt:step.mergeAttempt,deadline:step.mergeLeaseUntilMs}
     })
   }
   async finishMerge(scope:WorkflowScope,runId:string,stepId:string,attempt:number,heads?:{task:string;child:string}) {
-    return this.changeRun(scope,runId,'execute',(run,definition,now)=>{
+    const updated=await this.changeRun(scope,runId,'execute',(run,definition,now)=>{
       const step=run.steps.find(s=>s.id===stepId)
-      if(!step || step.mergeState!=='reviewing' || attempt!==step.mergeAttempt) throw new WorkflowError('conflict')
+      if(!step || step.mergeState!=='reviewing' || attempt!==step.mergeAttempt || run.status==='STOPPED') return
+      delete step.mergeLeaseUntilMs
       delete step.mergeApproved
       if(!heads) step.mergeState='conflict'
       else {
         step.mergeState='integrated'
         step.mergeHeads=heads
-        if(run.status!=='STOPPED') {
-          step.state='SUCCEEDED'
-          delete step.waitReason
-          joinChildren(run,step)
-        }
+        step.state='SUCCEEDED'
+        delete step.waitReason
+        joinChildren(run,step)
       }
       advance(run,definition,now)
       return run
     })
+    // Commit expiry before rejecting a stale review acknowledgement.
+    if (!updated) throw new WorkflowError('conflict')
+    return updated
   }
 
   async complete(scope: WorkflowScope, runId: string, stepId: string, result: WorkflowCompletion) {
@@ -641,11 +667,24 @@ export class WorkflowEngine {
       const next = status === 'success' ? 'SUCCEEDED' : status === 'failure' ? 'FAILED' : 'UNKNOWN'
       if (step.state !== 'RUNNING') {
         if (step.completionHash === completionHash) return run
+        // expireTx may already have frozen a lease. Archive the matching late result
+        // without consuming it as a handoff, including after a prior read observed expiry.
+        if (step.state === 'UNKNOWN' && this.options.onCompleteTx) {
+          const late = await this.options.onCompleteTx(tx, scope, claimView(run, step), completion, now)
+          if (late.outcome !== 'expired_unknown') throw new WorkflowError('conflict')
+          updateStatus(run)
+          return run
+        }
         // Persist a newly observed expired lease before reporting its rejected completion.
         updateStatus(run)
         return undefined
       }
-      await this.options.onCompleteTx?.(tx, scope, claimView(run, step), completion)
+      const settlement = await this.options.onCompleteTx?.(tx, scope, claimView(run, step), completion, now)
+      if (settlement?.outcome === 'expired_unknown') {
+        step.state = 'UNKNOWN'
+        updateStatus(run)
+        return run
+      }
       if (completion.notStarted) run.budgetUsed = Math.max(0, run.budgetUsed - (nodeFor(run, step).cost ?? 1))
       step.completionHash = completionHash
       step.state = next
@@ -675,8 +714,8 @@ export class WorkflowEngine {
             inputIds: [...step.inputIds, step.id], phase: 'execute', waitReason: 'approval',
             ...(step.childId?{childId:step.childId,parentStepId:step.parentStepId!,childLaneId:step.childLaneId!,childGoal:step.childGoal!}:{}) }
           run.steps.push(write)
-        } else if (!completion.notStarted && nodeFor(run, step).kind === 'cli' && next !== 'UNKNOWN' && step.phase !== 'plan') {
-          finishCli(run, step, next === 'SUCCEEDED')
+        } else if (!completion.notStarted && !step.childId && !nodeFor(run,step).coordinator && next !== 'UNKNOWN' && step.phase !== 'plan') {
+          finishAction(run, step, next === 'SUCCEEDED')
         } else if (next === 'SUCCEEDED') finishNode(run, step)
       }
       advance(run, definition, now)
@@ -713,7 +752,7 @@ export class WorkflowEngine {
   /** Caller verifies authorization on the supplied transaction before consuming its approval nonce. */
   async decideTx(tx: SqlExecutor, scope: DataScope, runId: string, decision: WorkflowDecision) {
     record(decision, ['action', 'stepId','answer'])
-    if (!['approve', 'retry', 'add_round', 'stop', 'mark_not_executed','answer'].includes(decision.action)) reject('Invalid decision')
+    if (!['approve', 'retry', 'add_round', 'stop', 'mark_not_executed','settle_late_success','settle_executed_failure','answer'].includes(decision.action)) reject('Invalid decision')
     if (decision.stepId !== undefined) id(decision.stepId)
     await scopeLock(tx, scope)
     const row = await this.runRow(tx, scope, runId, true)
@@ -725,7 +764,9 @@ export class WorkflowEngine {
     const now = this.now()
     await this.expireTx(tx, scope, run, now)
     await this.checkPolicy(tx,run,definition)
-    const apply = () => {
+    const executedFailure = decision.action === 'settle_executed_failure'
+    const reconciling = decision.action === 'mark_not_executed' || decision.action === 'settle_late_success' || executedFailure
+    const apply = async () => {
       if (decision.action === 'stop') {
         if (run.status === 'SUCCEEDED' || run.status==='STOPPED' && !!decision.stepId) throw new WorkflowError('conflict')
         if (decision.stepId && !run.steps.some(step => step.id === decision.stepId && !terminal(step) &&
@@ -736,9 +777,13 @@ export class WorkflowEngine {
         for (const step of run.steps) if (step.state === 'READY' || step.state === 'WAITING_APPROVAL') step.state = 'STOPPED'
         return run
       }
-      if (run.status === 'STOPPED' || run.status === 'SUCCEEDED' || run.pauseReason) throw new WorkflowError('conflict')
+      const frozen = run.status === 'STOPPED' || !!run.pauseReason
+      if (run.status === 'SUCCEEDED' || (!reconciling && frozen) || (executedFailure && !this.options.onReconcileTx) ||
+          (decision.action === 'settle_late_success' && (!frozen || !this.options.onReconcileTx))) {
+        throw new WorkflowError('conflict')
+      }
       const state = decision.action === 'retry' ? 'FAILED' :
-        decision.action === 'mark_not_executed' ? 'UNKNOWN' : 'WAITING_APPROVAL'
+        reconciling ? 'UNKNOWN' : 'WAITING_APPROVAL'
       const candidates = run.steps.filter(step => !step.resolution && step.state === state)
       const step = decision.stepId ? candidates.find(candidate => candidate.id === decision.stepId) :
         candidates.length === 1 ? candidates[0] : undefined
@@ -750,7 +795,7 @@ export class WorkflowEngine {
       } else if (decision.action === 'approve') {
         if(step.waitReason==='question') throw new WorkflowError('conflict')
         if(step.waitReason==='merge') {
-          if(step.mergeApproved || step.mergeState==='reviewing'||(step.mergeAttempt??0)>=3) throw new WorkflowError('conflict')
+          if(step.mergeApproved || step.mergeState==='reviewing' || (step.mergeState!=='expired' && (step.mergeAttempt??0)>=3)) throw new WorkflowError('conflict')
           step.mergeApproved=true
           step.mergeState='pending'
         } else if (step.waitReason === 'approval') {
@@ -759,7 +804,7 @@ export class WorkflowEngine {
           delete step.waitReason
         } else {
           const node = nodeFor(run, step)
-          if (node.kind === 'cli') {
+          if (node.kind === 'cli' || node.kind === 'agent') {
             step.state = 'SUCCEEDED'
             delete step.waitReason
             sendEdges(run, step, run.graph.edges.filter(edge => edge.from === step.nodeId && edge.to !== step.nodeId))
@@ -768,8 +813,21 @@ export class WorkflowEngine {
             routeIf(run, step, node, 'PASS')
           }
         }
-      } else if (decision.action === 'mark_not_executed') {
+      } else if (reconciling) {
+        await this.options.onReconcileTx?.(tx, scope, runId, step, decision, now)
+        if (decision.action === 'settle_late_success') {
+          // A receipt proves execution, not a complete handoff. Never route edges from it.
+          step.state = 'SUCCEEDED'
+          updateStatus(run)
+          return run
+        }
         step.state = 'FAILED'
+        if (executedFailure) {
+          // This is a paid terminal failure, never an authorization to retry.
+          run.status = 'STOPPED'
+          for (const other of run.steps) if (other.state === 'READY' || other.state === 'WAITING_APPROVAL') other.state = 'STOPPED'
+          return run
+        }
         run.budgetUsed = Math.max(0,run.budgetUsed-(nodeFor(run,step).cost??1))
       } else if (decision.action === 'retry') {
         step.resolution = 'replaced'
@@ -787,8 +845,8 @@ export class WorkflowEngine {
       advance(run, definition, now)
       return run
     }
-    const result = apply()
-    await this.writeRun(tx, scope, run)
+    const result = await apply()
+    await this.writeRun(tx, scope, run, now)
     return result
   }
 }

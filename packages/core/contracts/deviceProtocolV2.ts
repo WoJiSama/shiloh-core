@@ -225,6 +225,8 @@ export interface PetReply {
   readonly requestId: Identifier
   readonly ok: boolean
   readonly message: string
+  readonly errorCode?: "no_model" | "budget_exhausted" | "rate_limited" | "busy" | "timeout" | "turn_unknown" | "unauthorized" | "invalid_request" | "unavailable"
+  readonly truncated?: boolean
   readonly runId?: Identifier
 }
 
@@ -1261,6 +1263,23 @@ export const deviceProtocolV2Schema = {
           "type": "string",
           "minLength": 1,
           "maxLength": 3200
+        },
+        "errorCode": {
+          "type": "string",
+          "enum": [
+            "no_model",
+            "budget_exhausted",
+            "rate_limited",
+            "busy",
+            "timeout",
+            "turn_unknown",
+            "unauthorized",
+            "invalid_request",
+            "unavailable"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
         },
         "runId": {
           "$ref": "#/$defs/Identifier"

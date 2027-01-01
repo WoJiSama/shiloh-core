@@ -691,11 +691,12 @@ export function createStandaloneWorkDispatcher(options: Options) {
       return {...task,...repairPlans.has(task.taskId)?{repairPlan:repairPlans.get(task.taskId)}:{},...eventTasks.has(task.taskId)?{event:eventTasks.get(task.taskId)}:{},...branch?{branch:{...branch,evidencePending}}:{},status:approvalId ? 'pending' as const : executions.getTaskStatus(task),...code ? {reason:code} : {},...approvalId && intent ? {approvalId} : {},
         ...job ? {job} : {},runs:runs.map(r=>({...r,receipts:executions.listReceipts(r)}))}
     })
-    if (role) return {tasks,selfDeviceId:self,sessions:[]}
+    if (role) return {tasks,nativeSessions:true,selfDeviceId:self,sessions:[]}
     const suggestion=(options.accountPool??options.quota)?.selectCli(profiles.filter(p=>p.cli && verified.has(signature({
       ...p,deviceId:self,sessionId:'probe'
     }))).map(({profileId,provider})=>({profileId,provider,deviceId:self})))
-    return {tasks,selfDeviceId:self,quota:options.quota && {...options.quota.summary(),suggestion},sessions:sessions.list().map(s=>({...s,modelGrantedUntil:sessions.modelGrantedUntil(s),
+    return {tasks,nativeSessions:true,selfDeviceId:self,quota:options.quota && {...options.quota.summary(),suggestion},sessions:sessions.list().map(s=>({...s,modelGrantedUntil:sessions.modelGrantedUntil(s),
+      nativeReview:s.deviceId===self && s.provider==='codex',
       nativeVerified:!!local(s)?.cli && verified.has(signature(s)) && verifiedSessions.has(binding(s)),
       remoteTurn:s.deviceId!==self && s.provider==='codex' && !!options.liveDevice && options.allowed(s.deviceId,'cli.turn.v1'),
       remoteWatch:s.deviceId!==self && !!options.liveDevice && options.allowed(s.deviceId,'session.watch.v1') &&

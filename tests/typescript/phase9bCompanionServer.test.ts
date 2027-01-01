@@ -115,7 +115,7 @@ test('the companion binds only loopback and exchanges the launch token for a str
   assert.equal(state.headers.get('cache-control'), 'no-store')
   const snapshot = await state.text()
   assert.ok(!snapshot.includes(server.token))
-  assert.equal(JSON.parse(snapshot).personaName, '希洛')
+  assert.equal(JSON.parse(snapshot).personaName, 'Hespera')
   assert.equal((await request('/api/state', { headers: { ...headers, 'sec-fetch-site': 'cross-site' } })).status, 403)
   assert.equal((await request('/api/state', { headers: { ...headers, origin: 'https://external.example.test' } })).status, 403)
   assert.equal((await request('/api/state', { headers: { cookie, origin: 'null' } })).status, 403)
@@ -322,7 +322,7 @@ test('SSE streams snapshots, replies, task updates, presence, and notifications 
 
 test('history and reply-only approvals retain their newest bounded entries', async t => {
   const { server, get } = await startCompanion(t)
-  server.handleCompanionState({ type: 'companion_state', personaName: '希洛', devices: [], pendingApprovals: [pending], recentTasks: [], ts: 42 })
+  server.handleCompanionState({ type: 'companion_state', personaName: 'Hespera', devices: [], pendingApprovals: [pending], recentTasks: [], ts: 42 })
   for (let index = 0; index < 100; index++) {
     server.handleClientReply({ type: 'client_reply', requestId: String(index), status: 'awaiting_approval',
       reply: 'Done', ts: index, pendingApprovals: [{ id: String(index), title: 'Review' }] })

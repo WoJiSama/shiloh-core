@@ -174,13 +174,13 @@ test('owner bridge voices reminders, keeps alerts crisp, and resolves persona na
   personaName = '   '
   await bridge.mirrorQqOwnerMessage({ role: 'assistant', text: '收到啦', platformMessageId: 'qq-p1' })
   const qqHistory = await storage.working.listRecentMessages(qqScope)
-  assert.equal(qqHistory[0]?.senderName, '希洛')
+  assert.equal(qqHistory[0]?.senderName, 'Hespera')
 
-  // Default senderName remains 'Jarvis' when resolvePersonaName is omitted.
+  // Default senderName remains 'Hespera' when resolvePersonaName is omitted.
   const defaultBridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now: () => at })
   await defaultBridge.mirrorQqOwnerMessage({ role: 'assistant', text: 'legacy reply', platformMessageId: 'qq-legacy' })
   const qqHistoryAfter = await storage.working.listRecentMessages(qqScope)
-  assert.equal(qqHistoryAfter[1]?.senderName, 'Jarvis')
+  assert.equal(qqHistoryAfter[1]?.senderName, 'Hespera')
 
   // Failing voiceRenderer falls back to default reminder template.
   const fallbackBridge = createJarvisOwnerBridge({

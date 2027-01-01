@@ -10,7 +10,7 @@ namespace ShilohCompanion;
 
 internal sealed class CompanionChatForm : Form
 {
-    private const string LoadingText = "正在连接本机 Shiloh 节点…";
+    private const string LoadingText = "正在连接本机 Hespera 节点…";
     private const string FocusScript = "window.__shilohFocusInput && window.__shilohFocusInput()";
     private const string CancelCaptureScript = "window.__shilohCaptureCancelled && window.__shilohCaptureCancelled()";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -65,7 +65,7 @@ internal sealed class CompanionChatForm : Form
         this.saveSize = saveSize;
         logicalSize = ClampLogicalSize(savedSize);
 
-        Text = "Shiloh";
+        Text = "Hespera";
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;

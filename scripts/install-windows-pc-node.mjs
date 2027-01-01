@@ -14,7 +14,7 @@ const defaultCompanionPort = 17890
 const usage = `Usage
   node scripts/install-windows-pc-node.mjs --url <ws://...|wss://...> --device-id <id> [options]
 
-Configures a persistent background Shiloh PC Desktop Node on Windows.
+Configures a persistent background Hespera PC Desktop Node on Windows.
 
 Options
   --url <ws://...|wss://...>     Device Gateway WebSocket URL
@@ -22,7 +22,7 @@ Options
   --name <name>                  Friendly display name (defaults to --device-id)
   --state-dir <path>             State/log/launcher directory (default %LOCALAPPDATA%\\ShilohNode)
   --install-root <path>          OTA installation root (default <state-dir>)
-  --release-dir <path>           Built Shiloh repository/release directory (default current repo)
+  --release-dir <path>           Built Hespera repository/release directory (default current repo)
   --node-bin <path>              Node.js executable path (default current process.execPath)
   --token-env <ENV_VAR>          Env var for initial pairing code (default ${defaultTokenEnv})
   --allowed-roots <r1,r2>        Default directories for searches without a path
@@ -193,12 +193,12 @@ async function supervise() {
     const companion = spawn(exe, ['--state-dir', stateDir, '--session-file', config.companionSessionFile], {
       cwd: path.dirname(exe), detached: true, windowsHide: false, stdio: 'ignore', env,
     })
-    companion.once('error', error => logLine(\`Could not start Shiloh companion (\${error.code ?? 'unknown'})\`))
+    companion.once('error', error => logLine(\`Could not start Hespera companion (\${error.code ?? 'unknown'})\`))
     const pid = companion.pid
     if (!pid) return
     const startedAt = performance.now()
     const recorded = writeFile(companionPidPath, String(pid) + '\\n', 'utf8').catch(() => {
-      logLine('Could not record the Shiloh companion PID.')
+      logLine('Could not record the Hespera companion PID.')
     })
     companion.once('exit', async () => {
       if (performance.now() - startedAt >= 60_000) companionRestartAttempt = 0
@@ -244,7 +244,7 @@ async function supervise() {
    async function launchChild() {
     if (stopping) return
      const releaseDir = await resolveReleaseDir()
-    logLine(\`Starting Shiloh PC desktop node (\${config.deviceId}) -> \${config.url}\`)
+    logLine(\`Starting Hespera PC desktop node (\${config.deviceId}) -> \${config.url}\`)
      const child = spawn(config.nodeBin, buildRunnerArgs(releaseDir), {
        cwd: releaseDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: process.env,
     })
@@ -280,7 +280,7 @@ if (process.argv[2] === '--stop') {
     stopWindowsProcess(pid, config.nodeBin)
     if (await readPid(pidPath) === pid) await rm(pidPath, { force: true })
   }
-  console.log('Stopped Shiloh PC desktop node and companion.')
+  console.log('Stopped Hespera PC desktop node and companion.')
 } else {
   await supervise()
 }

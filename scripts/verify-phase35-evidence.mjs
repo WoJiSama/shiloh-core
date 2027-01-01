@@ -51,7 +51,7 @@ function vitest(name, minimum) {
 }
 const inventory = await discoverBackendTests(root)
 for (const [name, pattern] of [
-  ['test:phase35', /^tests\/(?:typescript\/)?p35[A-Z]\w*\.test\.(js|ts)$/u],
+  ['test:phase35', /^tests\/(?:typescript\/)?(?:p35[A-Z]|businessTask)\w*\.test\.(js|ts)$/u],
   ['phase35:workspace', /^tests\/(?:typescript\/)?p35Workspace\w*\.test\.(js|ts)$/u]
 ]) {
   const count = inventory.filter(test => pattern.test(test.source)).length
@@ -81,11 +81,14 @@ const isolated = JSON.parse(logs['standard-runtime-dependency-check'].match(/^\{
 assert.equal(isolated.channelQq, 0)
 assert.ok(isolated.isolated && isolated.isolatedCore.files >= 22 && isolated.isolatedCore.passed >= 85)
 const operations = JSON.parse(logs['standard-runtime-dependency-check'].match(/^\{"standardOperations":.*$/mu)?.[0]).standardOperations
-for (const item of ['plugins.list','plugins.invoke','jarvis.briefing.run','jarvis.reflections.run','jarvis.goals.run',
+// The retired goal/reflection endpoints must stay absent from the standard host.
+for (const item of ['jarvis.briefing.run','jarvis.reflections.run','jarvis.goals.run']) assert.ok(!operations.includes(item), item)
+for (const item of ['plugins.list','plugins.invoke','jarvis.commitments.read','jarvis.commitments.reconcile','jarvis.memories.read',
   'automation.decision','tools.run','overview.read','stats.read','evaluations.list','nodes.action','projects.change',
-  'workflows.children','workflows.draft','platform.pet.change','platform.policy.change']) assert.ok(operations.includes(item), item)
+  'workflows.children','workflows.draft','platform.pet.change','platform.policy.change',
+  'business-tasks.submit','business-tasks.workflow.update','business-tasks.transition','platform.roles.change','platform.clients.change']) assert.ok(operations.includes(item), item)
 const migration = JSON.parse(logs['phase35:migration-replay'].match(/^\{"ok":true,.*$/mu)?.[0])
-assert.deepEqual(migration, { ok:true, dialect:'sqlite', versions:[30,31,32,33,34], legacyChecksums:4, archives:2, tables:65, offlinePlans:['postgres','mysql'] })
+assert.deepEqual(migration, { ok:true, dialect:'sqlite', versions:[30,31,32,33,34,35], legacyChecksums:4, archives:2, tables:74, offlinePlans:['postgres','mysql'] })
 
 // Re-read the phase 3 suite inventory, SQLite and RESP evidence and browser artifacts.
 const previous = JSON.parse(execFileSync(process.execPath, [
@@ -101,7 +104,7 @@ assert.deepEqual(priorInventory.errors, [])
 assert.equal(priorInventory.browser, 'artifacts_checked')
 assert.equal(previous.logs.suite.sha256, records['test:phase3'].sha256)
 assert.deepEqual(previous.logs.suite.isolatedCore, isolated.isolatedCore)
-const gallery = 'docs/delivery/screenshots/phase35/'
+const gallery = (process.env.SHILOH_BROWSER_EVIDENCE_DIR || 'docs/delivery/screenshots/phase35') + '/'
 const browser = json(gallery + 'workflow-interactions.json')
 assert.deepEqual(JSON.parse(logs['test:phase35-browser'].match(/^\{"viewport":.*$/mu)?.[0]), browser)
 assert.deepEqual(browser.viewport, {width:1440, height:1000})

@@ -37,7 +37,7 @@ test('cold boot without any provider, channel, Redis service or living persona s
   assert.equal(config.connections.length, 0)
   config.console = { ...config.console, port: 0 }
   const stopped = new AbortController()
-  const host = await openStandardHost(config, { signal: stopped.signal, onLost: () => stopped.abort() })
+  const host = await openStandardHost(config, { hostMode: 'compat', signal: stopped.signal, onLost: () => stopped.abort() })
   try {
     assert.equal(host.runtime.getMoodSnapshot().mood, 'idle')
     const endpoint = 'http://127.0.0.1:' + host.address.port
@@ -57,7 +57,10 @@ test('cold boot without any provider, channel, Redis service or living persona s
       const response = await request(url, { headers: { cookie } })
       const result = await response.json()
       assert.equal(response.status, 200, url + ' ' + JSON.stringify(result))
-      if (url === '/api/host/readiness') assert.equal(result.ready, true)
+      if (url === '/api/host/readiness') {
+      assert.equal(result.ready, true)
+      assert.equal(result.hostMode, 'compat')
+    }
       if (url === '/api/workspace') {
         assert.equal(result.agents[0].id, 'shiloh')
         assert.deepEqual(result.connections, [])

@@ -62,7 +62,7 @@ function fixture(t: TestContext) {
   t.after(() => storage.close())
   const requests: WireRequest[] = []
   const kernel = createAgentKernel({
-    storage, now, defaultModel: 'fixture', baseSystemPrompt: 'You are Shiloh.',
+    storage, now, defaultModel: 'fixture', baseSystemPrompt: 'You are Hespera.',
     modelProvider: createOpenAiStreamingProvider({
       endpointUrl,
       async fetch(_url, init) { requests.push(readRequest(init)); return sseReply() },
@@ -130,7 +130,7 @@ test('a text QQ turn keeps image placeholders from poisoned SQLite history and s
     attachmentsJson: JSON.stringify([{ kind: 'image', url: publicImageUrl, ...tinyPng }]),
   })
 
-  await f.receive(f.message('@希洛 现在几点了？'))
+  await f.receive(f.message('@Hespera 现在几点了？'))
   assert.deepEqual(f.replies, [reply])
   assert.equal(f.requests.length, 1)
   const request = f.requests[0]!
@@ -164,18 +164,18 @@ test('an ambient QQ image and other media are recorded as metadata without a dow
 
 test('addressed and quoted QQ images reach only their current turns as inline PNG', async t => {
   const f = fixture(t)
-  const direct = f.message('@希洛 看这张', { parts: [
+  const direct = f.message('@Hespera 看这张', { parts: [
     imagePart, { kind: 'file', name: 'notes.txt', resource: imagePart.resource },
   ] })
   f.sources.set(direct.messageId, { source: direct, async download() { return [tinyGif] } })
   const original = f.message('', { parts: [imagePart], sender: { ...sender, id: '456789' } })
   f.sources.set(original.messageId, { source: original, async download() { return [tinyPng] } })
   // OneBot normally delivers only the quoted message ID.
-  const quoted = f.message('@希洛 这张呢？', { quote: { messageId: original.messageId, parts: [] } })
+  const quoted = f.message('@Hespera 这张呢？', { quote: { messageId: original.messageId, parts: [] } })
 
   await f.receive(direct)
   await f.receive(quoted)
-  await f.receive(f.message('@希洛 继续说。'))
+  await f.receive(f.message('@Hespera 继续说。'))
 
   assert.deepEqual(f.lookupIds, [direct.messageId, original.messageId])
   assert.deepEqual(f.downloadIds, f.lookupIds)
@@ -197,7 +197,7 @@ test('addressed and quoted QQ images reach only their current turns as inline PN
 test('the two-image limit applies across both sources of the same QQ turn', async t => {
   const f = fixture(t)
   const original = f.message('', { parts: [imagePart] })
-  const incoming = f.message('@希洛 对比图片', { parts: [imagePart], quote: { messageId: original.messageId, parts: [imagePart] } })
+  const incoming = f.message('@Hespera 对比图片', { parts: [imagePart], quote: { messageId: original.messageId, parts: [imagePart] } })
   f.sources.set(incoming.messageId, { source: incoming, async download() { return [tinyPng] } })
   f.sources.set(original.messageId, { source: original, async download() { return [tinyPng, tinyGif] } })
   await f.receive(incoming)
@@ -213,13 +213,13 @@ test('empty reads, read failures, and invalid GIFs preserve text-only QQ replies
     async () => [{ ...tinyGif, base64: 'R0lGODlh' }],
   ]
   for (const download of downloads) {
-    const incoming = f.message('@希洛 [图片]', { parts: [imagePart] })
+    const incoming = f.message('@Hespera [图片]', { parts: [imagePart] })
     f.sources.set(incoming.messageId, { source: incoming, download })
     await f.receive(incoming)
   }
   assert.equal(f.downloadIds.length, 3)
   assert.deepEqual(f.replies, [reply, reply, reply])
-  assert.ok(f.requests.every(request => !imageUrls(request).length && request.messages.at(-1)?.content === '@希洛 [图片]'))
+  assert.ok(f.requests.every(request => !imageUrls(request).length && request.messages.at(-1)?.content === '@Hespera [图片]'))
 })
 
 test('QQ image downloads reject mismatched, secret, recalled, or privacy-command sources', async t => {
@@ -228,20 +228,20 @@ test('QQ image downloads reject mismatched, secret, recalled, or privacy-command
     { conversation: { ...conversation, id: '999' } }, { messageId: '999' }, { sender: { ...sender, id: '999' } },
     { text: hiddenText }, { text: '#清空我的记忆' },
   ]) {
-    const incoming = f.message('@希洛 看图', { parts: [imagePart] })
+    const incoming = f.message('@Hespera 看图', { parts: [imagePart] })
     f.sources.set(incoming.messageId, { source: { ...incoming, ...mismatch }, async download() { return [tinyPng] } })
     await f.receive(incoming)
   }
   const original = f.message('', { parts: [imagePart] })
   f.sources.set(original.messageId, { source: original, async download() { return [tinyPng] } })
   f.recalled.add(original.messageId)
-  await f.receive(f.message('@希洛 看引用', { quote: { messageId: original.messageId, parts: [imagePart] } }))
+  await f.receive(f.message('@Hespera 看引用', { quote: { messageId: original.messageId, parts: [imagePart] } }))
   assert.equal(f.lookupIds.length, 6)
   assert.deepEqual(f.downloadIds, [])
   assert.equal(f.replies.length, 6)
   assert.ok(f.requests.every(request => !imageUrls(request).length && String(request.messages.at(-1)?.content).endsWith('[图片]')))
 
-  const incoming = f.message('@希洛 看图', { parts: [imagePart] })
+  const incoming = f.message('@Hespera 看图', { parts: [imagePart] })
   f.sources.set(incoming.messageId, { source: incoming, async download() {
     f.recalled.add(incoming.messageId)
     return [tinyPng]
@@ -255,7 +255,7 @@ test('QQ image downloads reject mismatched, secret, recalled, or privacy-command
 test('cancellation stops a QQ turn even while an image loader is pending', async t => {
   const f = fixture(t)
   const controller = new AbortController()
-  const incoming = f.message('@希洛 看图', { parts: [imagePart] })
+  const incoming = f.message('@Hespera 看图', { parts: [imagePart] })
   let notifyDownload!: () => void
   const started = new Promise<void>(resolve => { notifyDownload = resolve })
   f.sources.set(incoming.messageId, { source: incoming, download() {

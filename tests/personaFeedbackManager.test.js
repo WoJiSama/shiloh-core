@@ -211,7 +211,7 @@ test('removes unprompted intimate nicknames and shy flirt framing', () => {
   })
 
   assert.doesNotMatch(output, /宝宝|宝贝|不好意思/)
-  assert.match(output, /叫我希洛就好/)
+  assert.match(output, /叫我Hespera就好/)
 })
 
 test('keeps blank lines and markdown table structure intact', () => {

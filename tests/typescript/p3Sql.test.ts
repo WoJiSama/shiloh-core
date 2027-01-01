@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { runSqliteTransaction } from '../../packages/core/storage-sqlite/storage/infrastructure/sqliteDatabase.js'
-import { databaseUrl, openDatabase, poolSettings, SerializedSqliteTransactionRunner } from '../../packages/core/storage-sql/sql/infrastructure/database.js'
+import { MysqlSessions, databaseUrl, openDatabase, poolSettings, SerializedSqliteTransactionRunner } from '../../packages/core/storage-sql/sql/infrastructure/database.js'
 import { migrate } from '../../packages/core/storage-sql/sql/infrastructure/schema.js'
 import { PlatformAuthority, ScopedDocuments } from '../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import type { SqlExecutor } from '../../packages/core/contracts/persistence.js'
@@ -87,4 +87,38 @@ test('migration plan, validation, owner identity stability and optimistic docume
   assert.equal((await docs.read('settings','one'))?.revision,2)
   await db.execute('UPDATE shiloh_schema_versions SET digest_hex=?',['tampered'])
   await assert.rejects(migrate(db, 'verify'), /checksum/)
+})
+
+test('SQLite remains usable after automatic conflict rollback', async t => {
+  const db = new SerializedSqliteTransactionRunner(':memory:')
+  t.after(() => db.close())
+  await db.execute('CREATE TABLE stable (id INTEGER PRIMARY KEY)')
+  await assert.rejects(db.transaction(async tx => {
+    await tx.execute('INSERT INTO stable VALUES (1)')
+    await tx.execute('INSERT OR ROLLBACK INTO stable VALUES (1)')
+  }))
+  assert.deepEqual(await db.query('SELECT * FROM stable'), [])
+  await db.transaction(async tx => { await tx.execute('INSERT INTO stable VALUES (2)') })
+  assert.equal((await db.one('SELECT id FROM stable'))?.id,2)
+})
+
+test('MySQL session initialization follows the physical connection and startup diagnostics are sanitized', async () => {
+  const sessions = new MysqlSessions()
+  const statements: string[] = []
+  const client = {connection: {}, async query(sql: string) { statements.push(sql) }}
+  await sessions.prepare(client)
+  await sessions.prepare({...client})
+  assert.equal(statements.length,2)
+  await sessions.prepare({...client, connection:{}})
+  assert.equal(statements.length,4)
+  const failure = {...client, connection:{}}
+  await assert.rejects(sessions.prepare({...failure, async query(){ throw new Error('failed') }}))
+  await sessions.prepare(failure)
+  assert.equal(statements.length,6)
+  await assert.rejects(openDatabase('', 'mysql://account:secret@localhost/db?bad=1'), error => {
+    assert.ok(error instanceof Error)
+    assert.deepEqual(error.cause,{code:'MYSQL_CONFIG'})
+    assert.doesNotMatch(error.message,/secret|account|localhost/)
+    return true
+  })
 })

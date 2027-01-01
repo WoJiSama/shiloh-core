@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { access, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import http from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -38,9 +39,15 @@ const { traceLocalEsmImports, stampedNodeVersion } = await import(packUrl) as {
   traceLocalEsmImports(options: { backendRoot: string; entryFiles: string[] }): Promise<string[]>
   stampedNodeVersion(baseVersion: string, commit?: string, explicitVersion?: string): string
 }
-const { renderSqliteHotBackupScript, renderRemoteBackupCommand, remoteDeploy } = await import(deployUrl) as {
+const { renderSqliteHotBackupScript, renderRemoteBackupCommand, readInactiveService, readServiceConfig, probeHubReadiness, remoteDeploy } = await import(deployUrl) as {
   renderSqliteHotBackupScript(): string
   renderRemoteBackupCommand(dataDir?: string): string
+  readInactiveService(unit: string, execute: (file: string, args: string[]) => string):
+    Promise<{ cwd: string; args: string[]; environment: NodeJS.ProcessEnv; uid: number; gid: number }>
+  readServiceConfig(service: { cwd: string; args: string[]; environment: NodeJS.ProcessEnv; uid?: number; gid?: number }):
+    Promise<{ dataDir: string; configFile: string; standard: boolean }>
+  probeHubReadiness(config: { enabled: boolean; standard: boolean; standardReadinessPath?: string; host: string; port: number; tokenEnv?: string },
+    env: NodeJS.ProcessEnv, pid: string, releaseId: string, routes: string[]): Promise<string | undefined>
   remoteDeploy: string
 }
 
@@ -418,7 +425,7 @@ test('production hot backup snapshots open WAL databases, restricts modes and ke
   await Promise.all(old.map(name => mkdir(path.join(backups, name), { recursive: true })))
   await writeFile(path.join(backups, 'keep.txt'), 'unrelated')
   const timestamp = '20260112T000000Z'
-  const sourceNames = ['jarvis-unified.sqlite', 'agent-config.sqlite']
+  const sourceNames = ['jarvis-unified.sqlite', 'agent-config.sqlite', 'shiloh-platform.sqlite', 'shiloh-log.sqlite']
   const sources = sourceNames.map(name => new DatabaseSync(path.join(data, name)))
   try {
     for (const [i, source] of sources.entries()) {
@@ -429,7 +436,7 @@ test('production hot backup snapshots open WAL databases, restricts modes and ke
     const script = renderSqliteHotBackupScript()
     assert.equal(renderRemoteBackupCommand(),
       'node --input-type=module - "$root/data" "$(date -u +%Y%m%dT%H%M%SZ)" <<\'NODE\'\n' + script + 'NODE')
-    assert.ok(remoteDeploy.includes('node --input-type=module - "$data_dir" "$timestamp" <<\'NODE\'\n' + script + 'NODE'))
+    assert.ok(remoteDeploy.includes('node --input-type=module - "$data_dir" "$timestamp" "$pid" "$service" "$release" <<\'NODE\'\n' + script + 'NODE'))
     await exec(process.execPath, ['--disable-warning=ExperimentalWarning', await fixtureFile(data, 'hot-backup.mjs', script), data, timestamp], childOptions)
     for (const [i, name] of sourceNames.entries()) {
       const backupFile = path.join(backups, timestamp, name)
@@ -473,6 +480,136 @@ test('production hot backup discovers nested data/production and sibling config 
   }
 })
 
+test('production probes resolve the configuration from the service command and current environment', async t => {
+  const cwd = await scratch(t)
+  await fixtureFile(cwd, 'package.json', '{"type":"module"}')
+  await fixtureFile(cwd, 'dist/backend/bootstrap/standaloneStandardHost.js', `
+    import { resolve, dirname } from 'node:path'
+    export function readStandardConfig(file, env) {
+      return { dataDir: resolve(dirname(file), env.FIXTURE_DATA), console: { enabled: true, host: '127.0.0.1', port: 8787 } }
+    }
+  `)
+  const service = { cwd, args: ['node', 'scripts/start-agent.mjs', '--config=custom/host.sqlite'],
+    environment: { ...process.env, SHILOH_STANDARD_SQL: '1', FIXTURE_DATA: '../private-data' },
+    ...(process.getuid ? { uid: process.getuid(), gid: process.getgid!() } : {}) }
+  const result = await readServiceConfig(service)
+  assert.equal(result.standard, true)
+  assert.equal(result.configFile, path.join(cwd, 'custom', 'host.sqlite'))
+  assert.equal(result.dataDir, path.join(cwd, 'private-data'))
+})
+
+test('offline deployment reads the systemd command and EnvironmentFile without executing shell syntax', async t => {
+  const cwd = await scratch(t)
+  const file = await fixtureFile(cwd, 'shiloh.env', [
+    'DATABASE_URL="sqlite:/private/platform.sqlite"',
+    'LOG_DATABASE_URL=sqlite:/private/log#archive.sqlite',
+    'CONFIG_FILE="../actual host.sqlite"',
+    'SQL_DSN=overridden',
+  ].join('\n'))
+  const properties = {
+    ExecStart: { type: 'a(sasbttttuii)', data: [[['/usr/bin/node', ['/usr/bin/node', 'scripts/start-agent.mjs', '--config', '${CONFIG_FILE}']]]] },
+    WorkingDirectory: { type: 's', data: cwd },
+    DynamicUser: { type: 'b', data: false },
+    RootDirectory: { type: 's', data: '' },
+    RootImage: { type: 's', data: '' },
+    PassEnvironment: { type: 'as', data: [[]] },
+    Environment: { type: 'as', data: ['SQL_DSN=ignored'] },
+    EnvironmentFiles: { type: 'a(sb)', data: [[[file, false], [path.join(cwd, 'optional.env'), true]]] },
+    UnsetEnvironment: { type: 'as', data: ['SQL_DSN=overridden'] },
+    User: { type: 's', data: 'fixture' },
+    Group: { type: 's', data: 'fixture' },
+  }
+  const service = await readInactiveService('fixture.service', (command, args) => {
+    if (command === 'id') return '1001\n'
+    if (command === 'getent') return 'fixture:x:1002:\n'
+    assert.equal(command, 'busctl')
+    if (args.includes('LoadUnit')) return JSON.stringify({ data: ['/org/freedesktop/systemd1/unit/fixture'] })
+    const property = args.at(-1) as keyof typeof properties
+    assert.ok(Object.hasOwn(properties, property), property)
+    return JSON.stringify(properties[property])
+  })
+  assert.equal(service.cwd, cwd)
+  assert.deepEqual(service.args.slice(-2), ['--config', '../actual host.sqlite'])
+  assert.equal(service.environment.DATABASE_URL, 'sqlite:/private/platform.sqlite')
+  assert.equal(service.environment.LOG_DATABASE_URL, 'sqlite:/private/log#archive.sqlite')
+  assert.equal(service.environment.SQL_DSN, undefined)
+  assert.equal(service.uid, 1001)
+  assert.equal(service.gid, 1002)
+})
+
+test('production readiness uses the local standard endpoint and maintains older host probes', async t => {
+  const calls: string[] = []
+  let standardStatus = 200, pid = process.pid
+  const routes = ['/api/jarvis/devices', '/api/jarvis/devices/releases/latest']
+  const server = http.createServer((req, res) => {
+    const route = req.url ?? ''
+    calls.push(route)
+    res.setHeader('content-type', 'application/json')
+    if (route === '/api/internal/readiness') {
+      assert.equal(req.headers['x-console-token'], undefined)
+      res.statusCode = standardStatus
+      res.end(JSON.stringify({ ready: standardStatus === 200, pid }))
+    } else if (route === '/api/auth/state') {
+      res.end(JSON.stringify({ hasUser: false, tokenWorks: false }))
+    } else {
+      assert.equal(req.headers['x-console-token'], 'fixture-token')
+      res.end(JSON.stringify({ available: true, devices: [], release: { releaseId: 'deployed' } }))
+    }
+  })
+  t.after(() => server.close())
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const port = (server.address() as { port: number }).port
+  const config = { enabled: true, host: '127.0.0.1', port, standard: true, standardReadinessPath: '/api/internal/readiness' }
+  const probe = () => probeHubReadiness(config, {}, String(process.pid), 'deployed', routes)
+  assert.equal(await probe(), undefined)
+  pid = 0
+  assert.match(await probe() ?? '', /expected standard host/u)
+  standardStatus = 503
+  assert.match(await probe() ?? '', /HTTP 503/u)
+  assert.deepEqual(calls, Array(3).fill('/api/internal/readiness'))
+  const { standardReadinessPath: _, ...legacyConfig } = config
+  assert.equal(await probeHubReadiness(legacyConfig, {}, String(process.pid), '', routes), undefined)
+  assert.equal(calls.pop(), '/api/auth/state')
+  assert.equal(await probeHubReadiness({ ...legacyConfig, standard: false, tokenEnv: 'FIXTURE_TOKEN' },
+    { FIXTURE_TOKEN: 'fixture-token' }, String(process.pid), 'deployed', routes), undefined)
+  assert.deepEqual(calls.slice(-2).sort(), [...routes].sort())
+})
+
+test('production backup honors configured SQLite URLs and blocks rollback after a schema change', async t => {
+  const data = await scratch(t)
+  const sql = path.join(data, 'configured-main.sqlite')
+  const log = path.join(data, 'configured-events.sqlite')
+  const sources = [sql, log].map(file => new DatabaseSync(file))
+  const scriptFile = await fixtureFile(data, 'hot-backup.mjs', renderSqliteHotBackupScript())
+  const options = { ...childOptions, env: { ...process.env, DATABASE_URL: 'sqlite:' + sql, SQL_DSN: '',
+    LOG_DATABASE_URL: 'sqlite:' + log } }
+  try {
+    for (const source of sources) {
+      source.exec("CREATE TABLE shiloh_schema_versions (schema_no INTEGER PRIMARY KEY, digest_hex TEXT); INSERT INTO shiloh_schema_versions VALUES (35, 'fixture');")
+    }
+    const timestamp = '20260112T000000Z'
+    const result = await exec(process.execPath, [scriptFile, data, timestamp], options)
+    const backup = result.stdout.trim()
+    assert.equal(backup, path.join(data, 'backups', timestamp))
+    for (const name of ['shiloh-platform.sqlite', 'shiloh-log.sqlite']) await access(path.join(backup, name))
+    await exec(process.execPath, [scriptFile, '--verify', backup], options)
+    sources[0]!.exec("INSERT INTO shiloh_schema_versions VALUES (36, 'next')")
+    await assert.rejects(exec(process.execPath, [scriptFile, '--verify', backup], options), /SQLite schema or location changed/u)
+  } finally { for (const source of sources) source.close() }
+})
+
+test('production backup fails closed when SQLite is missing or a snapshot cannot be validated', async t => {
+  const data = await scratch(t)
+  const scriptFile = await fixtureFile(data, 'hot-backup.mjs', renderSqliteHotBackupScript())
+  const timestamp = '20260112T000000Z'
+  const runBackup = () => exec(process.execPath, [scriptFile, data, timestamp], { ...childOptions,
+    env: { ...process.env, DATABASE_URL: '', SQL_DSN: '', LOG_DATABASE_URL: '' } })
+  await assert.rejects(runBackup(), /no database could be backed up/u)
+  await fixtureFile(data, 'shiloh-platform.sqlite', 'invalid SQLite')
+  await assert.rejects(runBackup(), /not a database/u)
+  assert.deepEqual(await readdir(path.join(data, 'backups')), [])
+})
+
 function shellFunction(name: string): string {
   const start = remoteDeploy.indexOf(`\n${name}() {\n`)
   const end = remoteDeploy.indexOf('\n}\n', start)
@@ -509,6 +646,7 @@ restart_attempted=1
 was_active=1
 set_current() { restored=$1; printf 'restore %s\n' "$1"; }
 systemctl() { printf 'systemctl %s\n' "$*"; }
+verify_backup_schema() { :; }
 health_check() {
   printf 'verify <%s> <%s>\n' "$1" "$2"
   [[ "$1" == "$restored" && -z "$2" ]]
@@ -521,9 +659,45 @@ exit 9
   assert.ifError(result.error)
   assert.equal(result.status, 9, result.stderr)
   assert.deepEqual(result.stdout.trim().split(/\r?\n/u), [
-    'restore /fixture/releases/previous', 'systemctl restart fixture.service', 'verify </fixture/releases/previous> <>',
+    'systemctl stop fixture.service', 'restore /fixture/releases/previous', 'systemctl restart fixture.service', 'verify </fixture/releases/previous> <>',
   ])
   assert.match(result.stderr, /Deployment rollback recovery succeeded/u)
+})
+
+test('production rollback stops the service and retains staging when the database schema changed', () => {
+  const finish = shellFunction('finish')
+  const bash = findBash()
+  if (!bash) {
+    assert.match(finish, /systemctl stop "\$service"[\s\S]*verify_backup_schema[\s\S]*Automatic rollback will leave/u)
+    return
+  }
+  const result = spawnSync(bash, ['-s'], {
+    ...childOptions,
+    input: finish + String.raw`
+old_current=/fixture/releases/previous
+hub=/fixture/releases/new
+backup_dir=/fixture/data/backups/previous
+stage=/fixture/staging
+service=fixture.service
+current_changed=1
+restart_attempted=1
+was_active=1
+set_current() { printf 'restore %s\n' "$1"; }
+systemctl() { printf 'systemctl %s\n' "$*"; }
+verify_backup_schema() { return 1; }
+rm() { :; }
+trap finish EXIT
+exit 9
+`,
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 9, result.stderr)
+  assert.deepEqual(result.stdout.trim().split(/\r?\n/u), [
+    'systemctl stop fixture.service', 'restore /fixture/releases/previous',
+  ])
+  assert.match(result.stderr, /leave fixture.service stopped/u)
+  assert.match(result.stderr, /\/fixture\/data\/backups\/previous\/manifest.json/u)
+  assert.match(result.stderr, /Staging retained under \/fixture\/staging/u)
 })
 
 test('production release pruning retains both active and previous releases beyond the five newest', async t => {

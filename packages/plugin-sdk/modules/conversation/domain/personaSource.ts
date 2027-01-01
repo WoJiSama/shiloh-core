@@ -3,7 +3,7 @@ export interface PersonaText { name?: unknown; tone?: unknown; speechStyle?: unk
 // 取自 persona 配置,禁止在提示词文本里硬编码名字(改名即漏改)。
 // 稳定人格只在这里投影；当前回合的表达目的由 personaTonePolicy 提供。
 export function resolvePersonaName(persona: PersonaText = {}) {
-  return String(persona?.name || "希洛").trim() || "希洛"
+  return String(persona?.name || "Hespera").trim() || "Hespera"
 }
 
 // 配置文本占位符:systemContent 等长文本可用 {personaName} 引用人设名,
@@ -19,7 +19,7 @@ function escapeRegExp(text: unknown) {
 
 // 身份句核心:优先取 persona.identity(剥掉"QQ群里的X/我是X/X"式前缀,避免与句首名字重复),
 // 没配置时回退到原固定描述,保证空配置可用。
-function personaIdentityCore(persona: PersonaText = {}, name = "希洛") {
+function personaIdentityCore(persona: PersonaText = {}, name = "Hespera") {
   const fallback = "有点话痨、会害羞、带点慵懒、会接梗拆台、熟人感强，不是客服、助手或说明书。"
   const identity = String(persona?.identity || "").trim()
   if (!identity) return fallback

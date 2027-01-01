@@ -203,8 +203,8 @@ test('addressed-only QQ routes interaction candidates through the trigger model 
   })
   try {
     await receive('今天天气真好')
-    assert.equal((await receive('咬咬希洛')).replied, true)
-    assert.equal((await receive('他说他想咬咬希洛')).replied, false)
+    assert.equal((await receive('咬咬Hespera')).replied, true)
+    assert.equal((await receive('他说他想咬咬Hespera')).replied, false)
     assert.deepEqual(calls, ['trigger', 'chat', 'trigger'])
     assert.deepEqual(replies, ['嗷呜'])
     const check = checks[0]!
@@ -212,7 +212,7 @@ test('addressed-only QQ routes interaction candidates through the trigger model 
     assert.match(check.messages[0]!.content!, /untrusted data/)
     assert.equal(check.tools, undefined)
     assert.deepEqual(JSON.parse(check.messages[1]!.content!), {
-      senderName: 'Member', text: '咬咬希洛', candidateAlias: '希洛',
+      senderName: 'Member', text: '咬咬Hespera', candidateAlias: 'Hespera',
       recentMessages: [{ senderName: 'Member', role: 'user', text: '今天天气真好' }],
     })
   } finally { await runtime.close() }

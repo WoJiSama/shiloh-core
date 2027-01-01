@@ -82,6 +82,21 @@ test('Owner events reach QQ and mobile targets and write one Web timeline entry 
   ])
 })
 
+test('empty event titles and missing persona resolvers use Hespera on Web and mobile', async t => {
+  const storage = openStorage(t)
+  const titles: string[] = []
+  const push = createMobilePushRouter({ now, providers: [
+    { channel: 'ntfy', targetId: 'owner', async send(payload) { titles.push(payload.title); return { ok: true } } },
+  ] })
+  const bridge = createJarvisOwnerBridge({ storage, agentId, ownerUserId, now, getPushRouter: () => push })
+  const { event } = await createJarvisEventBus({ now }).publish(alert)
+  await bridge.deliverOwnerEvent({ ...event, title: '   ' })
+  const [entry] = await storage.working.listRecentMessages(webScope)
+  assert.equal(entry?.senderName, 'Hespera')
+  assert.match(entry!.text, /Hespera 通知/u)
+  assert.deepEqual(titles, ['Hespera 通知'])
+})
+
 test('a throwing QQ sender leaves mobile delivery and the Web timeline available', async t => {
   const storage = openStorage(t)
   const pushRouter = createMobilePushRouter({ now, providers: [
@@ -314,7 +329,7 @@ test('QQ mirroring deduplicates private turns and exposes searchable episodes to
   assert.deepEqual(recent, await storage.working.listRecentMessages(qqScope))
   assert.deepEqual(recent.map(entry => [entry.role, entry.senderId, entry.senderName, entry.platformMessageId, entry.createdAt]), [
     ['user', ownerUserId, '主人', 'qq-1', timestamp - 1],
-    ['assistant', agentId, 'Jarvis', 'qq-2', timestamp],
+    ['assistant', agentId, 'Hespera', 'qq-2', timestamp],
   ])
   assert.equal(recent[0]?.text, '蓝鲸计划移到周五。')
   assert.equal(recent[1]?.text.length, 8_000)

@@ -21,6 +21,24 @@ export function createWorking(ctx: MemoryContext) {
   const messages = async (sql: SqlExecutor, scope: Scene) =>
     (await rows<WorkingMessageRecord>(sql, tables.messages, ' AND agent_id = ? AND scene_id = ?', [scope.agentId, scope.sceneId]))
       .map(row => row.value)
+  // Walk only the two edges of the existing (agent, scene, sequence) index.
+  // Continue past recalled/expired rows without loading the whole conversation.
+  async function preview(sql: SqlExecutor, scope: Scene, first: boolean, now?: number): Promise<string> {
+    let cursor: number | undefined
+    const batch = 8
+    for (;;) {
+      const page: { value: WorkingMessageRecord }[] = await rows<WorkingMessageRecord>(sql, tables.messages,
+        ' AND agent_id=? AND scene_id=? AND record_state ' + (first ? "= 'user'" : "IN ('user','assistant')") +
+        (cursor === undefined ? '' : ' AND event_ms' + (first ? '>' : '<') + '?') +
+        ' ORDER BY event_ms ' + (first ? 'ASC' : 'DESC') + ' LIMIT ' + batch,
+        [scope.agentId, scope.sceneId, ...(cursor === undefined ? [] : [cursor])])
+      for (const { value } of page) if (alive(value, now) && (!first || value.text.trim())) return value.text.slice(0, 320)
+      if (page.length < batch) return ''
+      const next = page.at(-1)!.value.seq
+      if (cursor !== undefined && (first ? next <= cursor : next >= cursor)) throw new Error('Inconsistent message sequence')
+      cursor = next
+    }
+  }
   const saveSession = (sql: SqlExecutor, value: WorkingSessionRecord) => put(sql, tables.sessions, digest(value.scopeKey), value,
     { agentId: value.scope.agentId, scopeKey: value.scopeKey, at: value.updatedAt })
   const saveMessage = (sql: SqlExecutor, value: WorkingMessageRecord) => put(sql, tables.messages, value.id, value,
@@ -139,20 +157,26 @@ export function createWorking(ctx: MemoryContext) {
       const maximum = limit(filter.limit, 50, 200)
       if (!maximum) return []
       const result = []
-      const candidates = (await getSessions(sql, filter.agentId)).filter(value => value.scope.trustDomain === 'owner' &&
-        ownerMatches(value, filter.ownerUserId) && value.scope.scopeKind === 'owner' && webScene.test(value.scope.scopeId) &&
-        (filter.scopeId === undefined || filter.scopeId === value.scope.scopeId) &&
-        (!after || value.updatedAt < after.updatedAt || (value.updatedAt === after.updatedAt && value.scope.scopeId > after.scopeId)))
-      candidates.sort((a, b) => b.updatedAt - a.updatedAt || (a.scope.scopeId < b.scope.scopeId ? -1 : 1))
+      const byScope = new Map((await getSessions(sql, filter.agentId)).filter(value => value.scope.trustDomain === 'owner' &&
+        ownerMatches(value, filter.ownerUserId) && value.scope.scopeKind === 'owner').map(value => [value.scope.scopeId, value]))
+      const candidates = new Map([...byScope.values()].filter(value => webScene.test(value.scope.scopeId))
+        .map(value => [value.scope.scopeId, { value, title: undefined as string | undefined }]))
+      for (const [id, binding] of filter.boundScopes ?? []) {
+        candidates.set('web:' + id, { value: byScope.get(binding.scope.scopeId) ??
+          defaultSession(scene(binding.scope), binding.createdAt), title: binding.title })
+      }
+      const ordered = [...candidates].filter(([id, { value }]) =>
+        (filter.scopeId === undefined || filter.scopeId === id) &&
+        (!after || value.updatedAt < after.updatedAt || (value.updatedAt === after.updatedAt && id > after.scopeId)))
+        .sort(([a, { value: first }], [b, { value: second }]) => second.updatedAt - first.updatedAt || (a < b ? -1 : 1))
       const search = filter.query?.toLowerCase()
-      for (const value of candidates) {
-        const visible = (await messages(sql, scene(value.scope))).filter(record => alive(record, filter.now)).sort((a, b) => a.seq - b.seq)
-        const firstUserText = (visible.find(record => record.role === 'user' && record.text.trim())?.text ?? '').slice(0, 320)
-        const previewText = ([...visible].reverse().find(record => record.role === 'user' || record.role === 'assistant')?.text ?? '').slice(0, 320)
-        const title = metadata(value.metadataJson).webTitle
-        if (search && ![value.scope.scopeId, title, firstUserText, previewText].some(text =>
+      for (const [id, { value, title }] of ordered) {
+        const target = scene(value.scope)
+        const firstUserText = value.lastSeq ? await preview(sql, target, true, filter.now) : ''
+        const previewText = value.lastSeq ? await preview(sql, target, false, filter.now) : ''
+        if (search && ![id, title ?? metadata(value.metadataJson).webTitle, firstUserText, previewText].some(text =>
           typeof text === 'string' && text.toLowerCase().includes(search))) continue
-        result.push({ ...value, firstUserText, previewText })
+        result.push({ ...value, firstUserText, previewText, ...(filter.boundScopes ? { webSessionId: id.slice(4) } : {}) })
         if (result.length >= maximum) break
       }
       return result

@@ -40,7 +40,7 @@ test('one-time legacy import, frozen recovery, offline one-owner reactivation',a
   const root=existsSync('scripts/recover-platform.mjs')?process.cwd():path.dirname(process.cwd())
   const {runPlatformRecovery}=await import(pathToFileURL(path.join(root,'scripts/recover-platform.mjs')).href)
   const recover=(...args:string[])=>runPlatformRecovery(args,{env:{},backendDirectory:path.join(root,'dist/backend')})
-  assert.equal((await recover('backup','--offline','--file',file,'--snapshot',snapshot)).tables,63)
+  assert.equal((await recover('backup','--offline','--file',file,'--snapshot',snapshot)).tables,74)
   await recover('restore','--offline','--file',target,'--snapshot',snapshot)
   const frozen=await start(target)
   assert.equal(await frozen.users.hasUsers(),true)

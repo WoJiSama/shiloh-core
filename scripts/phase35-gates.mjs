@@ -34,6 +34,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (name==='test:phase35') env.BACKEND_TEST_CONCURRENCY='1'
     }
     if(name==='test:phase3-browser'||name==='phase3:evidence') env.SHILOH_BROWSER_EVIDENCE_DIR='reports/phase35-phase3-browser'
+    if(name==='test:phase35-browser' && process.env.SHILOH_BROWSER_EVIDENCE_DIR) {
+      env.SHILOH_BROWSER_EVIDENCE_DIR=process.env.SHILOH_BROWSER_EVIDENCE_DIR
+    }
     const log=logName(name)
     const fd=fs.openSync(log,'w')
     const npm=process.env.npm_execpath || (process.platform==='win32' ? path.join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js') : undefined)

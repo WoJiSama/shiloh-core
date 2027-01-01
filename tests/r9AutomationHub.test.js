@@ -40,7 +40,7 @@ test('real console binds owner-approved raw GitHub requests and recurring delive
     const config=readStandaloneAgentConfig(file,{})
     config.console={...config.console,port:0}
     const stop=new AbortController()
-    host=await openStandardHost(config,{signal:stop.signal,onLost:()=>stop.abort()})
+    host=await openStandardHost(config, { hostMode: 'compat', signal:stop.signal,onLost:()=>stop.abort()})
     cookie=undefined
     const login=await call('/api/auth/'+(setup?'setup':'login'),{username:'operator',password:'local-automation-only'})
     assert.equal(login.code,200)

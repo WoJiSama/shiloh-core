@@ -1,6 +1,6 @@
 ﻿import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import test, { type TestContext } from 'node:test'
@@ -10,6 +10,7 @@ import type { WorkflowClaim } from '../../packages/core/contracts/workflows.js'
 import { createHash } from 'node:crypto'
 import { normalizeWorkspaceRemote, verifyWindowsWorkspaceIdle } from '../../apps/server/bootstrap/platformWorkspaceGit.js'
 import { openDatabase } from '../../packages/core/storage-sql/sql/infrastructure/database.js'
+import { createSqlPlatformHostStore } from '../../packages/core/storage-sql/execution/infrastructure/platformHost.js'
 import { migratePlatform } from '../../packages/core/storage-sql/sql/infrastructure/migrations.js'
 
 const exec = promisify(execFile)
@@ -57,6 +58,56 @@ test('repository normalization rejects credentials, aliases and local transports
   for (const value of ['file:///tmp/x', 'https://user:token@example.invalid/team/project',
     'https://example.invalid/team/../repo', 'ext::git -v', 'https://example.invalid/team%2Frepo']) {
     assert.throws(() => normalizeWorkspaceRemote(value), /workspace_remote_invalid/u)
+  }
+})
+
+test('previous host slot states require idle execution and merge leases before recovery', async t => {
+  const fx = await fixture(t)
+  await fx.bind(await fx.repo('api'))
+  await fx.service.registerWorkspace({ projectId: 'sample', repositoryIds: ['api'] })
+  let clock = Date.now()
+  const hosts = createSqlPlatformHostStore(fx.db)
+  const lease = await hosts.acquire({ ...scope, hostId: 'fixture-host', now: clock, expiresAt: clock + 500 })
+  assert(lease)
+  const service = createPlatformWorkspaceService({ db: fx.db, env: fx.env, scope, hostFence: lease, now: () => clock })
+  const request = { projectId: 'sample', runId: 'interrupted', repositoryId: 'api' }
+  const active = await service.resolveCliWorkspace(request)
+  const notes = path.join(active.worktreeRoot, 'notes.txt')
+  await writeFile(notes, 'Preserved local changes')
+  const live = await service.inspectSlotRecovery(active.slotId)
+  assert.deepEqual(live.issues, ['active'])
+  assert.equal(live.canArchive, false)
+  const held = await fx.db.one<{ payload_json: string }>('SELECT payload_json FROM project_slots WHERE record_id=?', [active.slotId])
+  assert(held)
+  clock += 500
+  const successor = await hosts.acquire({ ...scope, hostId: lease.hostId, now: clock, expiresAt: clock + 10000 })
+  assert(successor)
+  const restarted = createPlatformWorkspaceService({ db: fx.db, env: fx.env, scope, hostFence: successor, now: () => clock })
+  const relatedRun = { steps: [{ mergeState: 'reviewing', mergeLeaseUntilMs: clock + 10 }] }
+  await fx.db.execute('INSERT INTO workflow_runs VALUES (?,?,?,?,?,?,?,?,?)', [
+    scope.tenantId, scope.ownerUserId, scope.actorUserId, request.runId, 'workflow', 'request', 'PAUSED', JSON.stringify(relatedRun), clock,
+  ])
+  assert.equal((await restarted.inspectSlotRecovery(active.slotId)).canArchive, false)
+  clock += 10
+  await fx.db.execute('INSERT INTO sql_exec_tasks VALUES (?,?,?,?,?,?,?,?)', [
+    scope.tenantId, scope.ownerUserId, scope.actorUserId, 'step', '', JSON.stringify({ correlationId: request.runId }), 1, -1,
+  ])
+  await fx.db.execute('INSERT INTO sql_exec_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', [
+    scope.tenantId, scope.ownerUserId, scope.actorUserId, 'execution', 'step', 'approval', 1, 1, '', 'running', clock, clock, -1, 1,
+  ])
+  assert.equal((await restarted.inspectSlotRecovery(active.slotId)).canArchive, false)
+  await fx.db.execute("UPDATE sql_exec_runs SET execution_state='unknown'")
+  for (const status of ['active', 'initializing', 'merging', 'reviewing', 'reassigning', 'expiring', 'cleaning']) {
+    await fx.db.execute('UPDATE project_slots SET state_code=?,payload_json=? WHERE record_id=?', [status, held.payload_json, active.slotId])
+    const review = await restarted.inspectSlotRecovery(active.slotId)
+    assert.equal(review.status, status)
+    assert.equal(review.dirty, true)
+    assert.equal(review.canReconcile, true)
+    assert.equal(review.canArchive, true)
+    const decision = status === 'cleaning' ? 'archive' : 'reconcile'
+    const result = await restarted.applySlotRecovery({ slotId: active.slotId, revision: review.revision, decision, confirmed: true })
+    assert.equal(result.status, decision === 'archive' ? 'archived' : 'dirty')
+    assert.equal(await readFile(notes, 'utf8'), 'Preserved local changes')
   }
 })
 
@@ -204,6 +255,108 @@ test('clean checked-out overlap can relocate to a different run and dirty runs r
   await fx.db.execute('UPDATE project_slots SET state_code=? WHERE record_id=?', ['quarantined', second.slotId])
   await assert.rejects(fx.service.resolveCliWorkspace({ projectId: 'sample', runId: second.runId, repositoryId: 'api' }),
     /workspace_slot_unavailable/u)
+})
+
+test('uncertain worktrees are inspected without touching the index and reconcile with local changes intact', async t => {
+  const fx = await fixture(t)
+  const api = await fx.repo('api')
+  await fx.bind(api)
+  await fx.service.registerWorkspace({ projectId: 'sample', repositoryIds: ['api'] })
+  const request = { projectId: 'sample', runId: 'interrupted', repositoryId: 'api' }
+  const active = await fx.service.resolveCliWorkspace(request)
+  const checkout = active.worktreeRoot
+  const tracked = path.join(checkout, 'fixture.txt')
+  await writeFile(tracked, 'staged data\n')
+  await git(checkout, 'add', 'fixture.txt')
+  await writeFile(tracked, 'separate working data\n')
+  await writeFile(path.join(checkout, 'notes.txt'), 'untracked data')
+  await active.release(true)
+  const index = path.join(await git(checkout, 'rev-parse', '--absolute-git-dir'), 'index')
+  const originalIndex = await readFile(index)
+
+  const review = await fx.service.inspectSlotRecovery(active.slotId)
+  assert.equal(review.status, 'unknown')
+  assert.equal(review.runId, request.runId)
+  assert.equal(review.root, path.dirname(checkout))
+  assert.equal(review.canReconcile, true)
+  assert.equal(review.dirty, true)
+  assert.deepEqual(review.repositories[0]?.changes, ['MM fixture.txt', '?? notes.txt'])
+  assert.deepEqual(await readFile(index), originalIndex)
+  const input = { slotId: active.slotId, revision: review.revision, decision: 'reconcile' }
+  await assert.rejects(fx.service.applySlotRecovery({ ...input, confirmed: false }), /workspace_owner_confirmation_required/u)
+  await assert.rejects(fx.service.applySlotRecovery({ ...input, revision: review.revision - 1, confirmed: true }), /workspace_recovery_stale/u)
+  assert.equal((await fx.service.applySlotRecovery({ ...input, confirmed: true })).status, 'dirty')
+  const resumed = await fx.service.resolveCliWorkspace(request)
+  assert.equal(await git(checkout, 'show', ':fixture.txt'), 'staged data')
+  assert.equal(await readFile(tracked, 'utf8'), 'separate working data\n')
+  assert.equal(await readFile(path.join(checkout, 'notes.txt'), 'utf8'), 'untracked data')
+  await resumed.release(false)
+
+  const preview = await fx.service.previewCleanup(active.slotId)
+  const archived = await fx.service.applyCleanup({ slotId: active.slotId, token: preview.token, archive: true })
+  const retained = path.join(archived.archive!, 'worktrees', 'api')
+  assert.equal(await git(retained, 'show', ':fixture.txt'), 'staged data')
+  assert.equal(await readFile(path.join(retained, 'fixture.txt'), 'utf8'), 'separate working data\n')
+  await assert.rejects(readFile(tracked), { code: 'ENOENT' })
+})
+
+test('a recovered clean slot can return to service only after its related job and Git operation finish', async t => {
+  const fx = await fixture(t)
+  await fx.bind(await fx.repo('api'))
+  await fx.service.registerWorkspace({ projectId: 'sample', repositoryIds: ['api'] })
+  const request = { projectId: 'sample', runId: 'restart-during-prepare' }
+  const slot = await fx.service.prepareRun(request)
+  const child = await fx.service.resolveCliWorkspace({ ...request, childId: 'active-child', repositoryId: 'api' })
+  await fx.db.execute('UPDATE project_slots SET state_code=? WHERE record_id=?', ['creating', slot.slotId])
+  const busy = await fx.service.inspectSlotRecovery(slot.slotId)
+  assert.deepEqual(busy.issues, ['active'])
+  const input = { slotId: slot.slotId, revision: busy.revision, confirmed: true }
+  await assert.rejects(fx.service.applySlotRecovery({ ...input, decision: 'archive' }), /workspace_recovery_blocked/u)
+  await child.release(false)
+
+  const gitDirectory = await git(slot.repositories[0]!.root, 'rev-parse', '--absolute-git-dir')
+  const lock = path.join(gitDirectory, 'index.lock')
+  await writeFile(lock, '')
+  const locked = await fx.service.inspectSlotRecovery(slot.slotId)
+  assert.equal(locked.repositories[0]?.issue, 'gitBusy')
+  assert.equal(locked.canArchive, false)
+  await assert.rejects(fx.service.applySlotRecovery({ ...input, decision: 'reconcile' }), /workspace_recovery_blocked/u)
+  await unlink(lock)
+  assert.equal((await fx.service.applySlotRecovery({ ...input, decision: 'reconcile' })).status, 'idle')
+})
+
+test('failed multi-repository preparation can be retired while keeping its completed checkout in place', async t => {
+  const fx = await fixture(t)
+  const api = await fx.repo('api')
+  const web = await fx.repo('web')
+  await fx.bind(api)
+  await fx.bind(web)
+  await fx.service.registerWorkspace({ projectId: 'sample', repositoryIds: ['api', 'web'] })
+  const request = { projectId: 'sample', runId: 'partial' }
+  await git(web.location, 'branch', 'shiloh/run/partial')
+  await assert.rejects(fx.service.prepareRun({ ...request, fresh: true }))
+  const slot = await fx.service.getRun(request)
+  const checkout = path.join(slot.root!, 'api')
+  const notes = path.join(checkout, 'notes.txt')
+  await writeFile(notes, 'keep unfinished work')
+  await fx.db.execute('UPDATE project_slots SET state_code=? WHERE record_id=?', ['quarantined', slot.slotId])
+  const review = await fx.service.inspectSlotRecovery(slot.slotId)
+  assert.equal(review.status, 'quarantined')
+  assert.deepEqual(review.repositories[0]?.changes, ['?? notes.txt'])
+  assert.equal(review.repositories[1]?.issue, 'checkoutMissing')
+  assert.equal(review.canReconcile, false)
+  assert.equal(review.canArchive, true)
+  const input = { slotId: slot.slotId, revision: review.revision, confirmed: true }
+  await assert.rejects(fx.service.applySlotRecovery({ ...input, decision: 'reconcile' }), /workspace_recovery_blocked/u)
+  assert.deepEqual(await fx.service.applySlotRecovery({ ...input, decision: 'archive' }), {
+    slotId: slot.slotId, status: 'archived', archivedInPlace: true,
+  })
+  assert.equal(await readFile(notes, 'utf8'), 'keep unfinished work')
+  assert.equal(await git(checkout, 'symbolic-ref', 'HEAD'), 'refs/heads/shiloh/run/partial')
+  await assert.rejects(fx.service.prepareRun(request), /workspace_slot_unavailable/u)
+  const next = await fx.service.prepareRun({ ...request, runId: 'next' })
+  assert.notEqual(next.root, slot.root)
+  assert.equal(await readFile(notes, 'utf8'), 'keep unfinished work')
 })
 
 test('ignored dependency caches survive same-project reassignment but cannot authorize cleanup', async t => {

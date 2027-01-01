@@ -15,7 +15,7 @@ const schema: ConfigSchemaItem[] = [
     field: "persona.name",
     label: "名字",
     component: "Input",
-    componentProps: { placeholder: "例如 希洛" }
+    componentProps: { placeholder: "例如 Hespera" }
   },
   {
     field: "persona.identity",
@@ -301,7 +301,7 @@ const schema: ConfigSchemaItem[] = [
     label: "主人反馈权重",
     component: "InputNumber",
     componentProps: { min: 1, max: 10, step: 1, placeholder: "4" },
-    bottomHelpMessage: "仅 .希洛反馈 的明确纠正会使用该权重"
+    bottomHelpMessage: "仅 .Hespera反馈 的明确纠正会使用该权重"
   },
   { component: "Divider", label: "自主风格进化" },
   {

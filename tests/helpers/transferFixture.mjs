@@ -17,7 +17,7 @@ export async function fixture(t) {
   const config=readStandaloneAgentConfig(file,{})
   config.console={...config.console,port:0}
   const stopped=new AbortController()
-  const host=await openStandardHost(config,{signal:stopped.signal,onLost:()=>stopped.abort()})
+  const host=await openStandardHost(config, { hostMode: 'compat', signal:stopped.signal,onLost:()=>stopped.abort()})
   opened=host
   const endpoint='http://127.0.0.1:'+host.address.port
   const call=(url,data,headers={},method=data===undefined?'GET':'POST')=>fetch(endpoint+url,{

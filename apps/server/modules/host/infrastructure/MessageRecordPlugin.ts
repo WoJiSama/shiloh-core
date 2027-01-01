@@ -248,7 +248,7 @@ return class MessageRecordPlugin extends Plugin {
 
         const sender = {
             user_id: e.self_id || ports.getBot().uin || e.user_id,
-            nickname: '希洛'
+            nickname: 'Hespera'
         };
         const intro = [
             '网易云音乐',

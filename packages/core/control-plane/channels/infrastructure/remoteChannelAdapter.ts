@@ -69,7 +69,8 @@ export function createRemoteChannelAdapter(input: {
           }
         } finally { await stream.cancel() }
         const payload: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        if (record(payload) && payload.status === 'failed') return { status: 'failed' }
+        if (record(payload) && payload.status === 'failed') return payload.uncertain === true
+          ? { status: 'failed', uncertain: true } : { status: 'failed' }
         return record(payload) && payload.status === 'sent' && safeId(payload.messageId)
           ? { status: 'sent', messageId: payload.messageId } : { status: 'failed', uncertain: true }
       } catch { return { status: 'failed', uncertain: true } }

@@ -58,10 +58,10 @@ function setupKernel(context: TestContext, modelProvider: StreamingModelProvider
 }
 
 test('matches Chinese and English wake words at the start of the utterance', () => {
-  assert.deepEqual(DEFAULT_WAKE_WORDS, ['希洛', '贾维斯', 'jarvis', 'hey jarvis'])
+  assert.deepEqual(DEFAULT_WAKE_WORDS, ['Hespera', '贾维斯', 'jarvis', 'hey jarvis'])
   assert.ok(Object.isFrozen(DEFAULT_WAKE_WORDS))
-  assert.deepEqual(detectWakeWord('  「希洛」，请告诉我时间。 '), {
-    matched: true, wakeWord: '希洛', strippedTranscript: '请告诉我时间。',
+  assert.deepEqual(detectWakeWord('  「Hespera」，请告诉我时间。 '), {
+    matched: true, wakeWord: 'Hespera', strippedTranscript: '请告诉我时间。',
   })
   assert.deepEqual(detectWakeWord('贾维斯帮我记下来'), {
     matched: true, wakeWord: '贾维斯', strippedTranscript: '帮我记下来',
@@ -74,7 +74,7 @@ test('matches Chinese and English wake words at the start of the utterance', () 
   assert.deepEqual(detectWakeWord('assistant status', ['Assistant']), {
     matched: true, wakeWord: 'Assistant', strippedTranscript: 'status',
   })
-  for (const transcript of ['It is Jarvis', 'jarvisian', ' ', 'Hello, 希洛']) {
+  for (const transcript of ['It is Jarvis', 'jarvisian', ' ', 'Hello, Hespera']) {
     assert.deepEqual(detectWakeWord(transcript), { matched: false })
   }
 })

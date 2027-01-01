@@ -29,7 +29,7 @@ test('Phase 8 E2E: Multimodal vision pass-through, auto memory consolidation + v
   const dataDir = path.join(dir, 'data')
   const frontendDir = path.join(dir, 'fe')
   mkdirSync(frontendDir, { recursive: true })
-  writeFileSync(path.join(frontendDir, 'index.html'), '<!doctype html><title>Shiloh</title>')
+  writeFileSync(path.join(frontendDir, 'index.html'), '<!doctype html><title>Hespera</title>')
 
   let currentNow = Date.UTC(2026, 11, 4, 0, 30, 0) // 2026-12-04 08:30 UTC+8
   let chatCalls = 0
@@ -78,7 +78,7 @@ test('Phase 8 E2E: Multimodal vision pass-through, auto memory consolidation + v
     const contextTexts = msgs.slice(0, -1).flatMap(({ content }) => typeof content === 'string' ? [content] : [])
 
     // Consolidation call returns strict JSON summary + extracted durable memory
-    if (contextTexts.some(text => text.includes('Consolidate the Shiloh conversation'))) {
+    if (contextTexts.some(text => text.includes('Consolidate the Hespera conversation'))) {
       return new Response(JSON.stringify({
         choices: [{
           message: {

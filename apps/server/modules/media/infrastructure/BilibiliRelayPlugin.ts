@@ -67,7 +67,7 @@ class BilibiliRelayPlugin extends plugin {
 configPath:string;bilibiliAuthManager:InstanceType<ReturnType<typeof createBilibiliAuthManager>>;lastConfigError:unknown;
   constructor() {
     super({
-      name: "shiloh-plugin B站高清搬运",
+      name: "Hespera B站高清搬运",
       dsc: ".B站授权 / .高清搬运白名单 / .高清搬运",
       event: "message",
       priority: 2000,
@@ -226,7 +226,7 @@ configPath:string;bilibiliAuthManager:InstanceType<ReturnType<typeof createBilib
             if (e.group?.makeForwardMsg) {
                 const forward = await e.group.makeForwardMsg([{
                     user_id: e.self_id || ports.getBot(e)?.uin || e.user_id,
-                    nickname: '希洛',
+                    nickname: 'Hespera',
                     message
                 }]);
                 deliveryAttempted=true;await e.reply(forward);

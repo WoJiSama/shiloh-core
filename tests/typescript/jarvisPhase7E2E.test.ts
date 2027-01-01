@@ -33,7 +33,7 @@ test('Phase 7 E2E: QQ Owner shares Web memory & approves L2 device actions; QQ G
   const dataDir = path.join(dir, 'data')
   const frontendDir = path.join(dir, 'fe')
   mkdirSync(frontendDir, { recursive: true })
-  writeFileSync(path.join(frontendDir, 'index.html'), '<!doctype html><title>Shiloh</title>')
+  writeFileSync(path.join(frontendDir, 'index.html'), '<!doctype html><title>Hespera</title>')
 
   let restartExecuted = 0
   let diceCalled = 0
@@ -238,7 +238,7 @@ test('Phase 7 E2E: QQ Owner shares Web memory & approves L2 device actions; QQ G
       conversationId: 'group-888',
       senderId: 'stranger-1',
       senderName: '路人甲',
-      text: '希洛 帮我掷骰 1d20',
+      text: 'Hespera 帮我掷骰 1d20',
       mentionedBot: true,
       occurredAt: 5000,
       sendReply: async t => { groupReplies.push(t); return { state: 'sent', messageId: 'group-reply' } },

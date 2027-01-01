@@ -2,7 +2,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
 import { AgentConsoleError, type ConsoleIdentity } from '../../../packages/core/contracts/agentConsole.js'
 import type { SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
+import type { WorkflowRun } from '../../../packages/core/contracts/workflows.js'
 import { PlatformAuthority, ScopedDocuments, capabilities, defaultCapabilities, devicePermissions } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { BusinessTaskAccess } from '../../../packages/core/storage-sql/tasks/infrastructure/businessTaskAccess.js'
 import { newConsoleCredential, type ConsoleCredential } from './standaloneAgentConsoleAuth.js'
 
 type Invite = { expiresMs:number; issuedBy:string; generation:number; consumedMs:number }
@@ -20,18 +22,20 @@ function selection(value:unknown, allowed:readonly string[]) {
 
 export class PlatformUsers {
   private readonly docs:ScopedDocuments
+  readonly taskAccess:BusinessTaskAccess
   readonly keys:readonly [string,string]
-  private readonly listeners = new Set<(userId:string)=>void>()
+  private readonly listeners = new Set<(userId:string, inactive?:boolean)=>void>()
   constructor(private db:SqlDatabase, readonly auth:PlatformAuthority, private readonly resources:()=>string[]) {
     const {tenantId,ownerUserId}=auth.rootScope
     this.keys=[tenantId,ownerUserId]
     this.docs=new ScopedDocuments(db,auth.rootScope)
+    this.taskAccess=new BusinessTaskAccess(db,auth,userId=>this.changed(userId))
   }
-  subscribe(listener:(userId:string)=>void) {
+  subscribe(listener:(userId:string, inactive?:boolean)=>void) {
     this.listeners.add(listener)
     return ()=>this.listeners.delete(listener)
   }
-  private changed(userId:string) { for (const listener of this.listeners) listener(userId) }
+  private changed(userId:string,inactive=false) { for (const listener of this.listeners) listener(userId,inactive) }
   private async lock(tx:SqlExecutor) {
     if (!await tx.one('SELECT user_id FROM platform_users WHERE '+partition+' AND user_id=?'+tx.forUpdate,
       [...this.keys,this.keys[1]])) return denied()
@@ -70,9 +74,10 @@ export class PlatformUsers {
     const actor=await this.auth.forUser(userId).authenticatedOwner('console','directory',new AbortController().signal)
     if (revision!==undefined && (await this.docs.read('console_credential',userId))?.revision!==revision) return conflict()
     return {tenantId:this.keys[0],userId,role:actor.role,capabilities:actor.capabilities??[],
-      policyRevision:actor.policyRevision,grantGeneration:actor.grantGeneration}
+      policyRevision:actor.policyRevision,grantGeneration:actor.grantGeneration,taskPermissions:await this.taskAccess.taskPermissions(userId)}
   }
   private async insert(tx:SqlExecutor,user:ConsoleCredential,actorId:string,first=false) {
+    await this.taskAccess.initialize(tx)
     const key=binding(user.username)
     if (await tx.one('SELECT 1 FROM identity_bindings WHERE '+partition+' AND binding_id=?',[...this.keys,key])) return conflict()
     const userId=first?this.keys[1]:'u-'+randomUUID()
@@ -86,6 +91,7 @@ export class PlatformUsers {
       [...this.keys,actorId,key,userId,'console'])
     await this.docs.save('console_credential',userId,user,0,tx)
     await this.docs.save('user_profile',userId,{username:user.username},0,tx)
+    await this.taskAccess.bindDefault(tx,userId,actorId,first)
     return userId
   }
   private async grant(tx:SqlExecutor,userId:string,actorId:string,allowed:readonly string[]) {
@@ -146,13 +152,57 @@ export class PlatformUsers {
         const acl=await tx.query<{resource_id:string;permissions_json:string}>('SELECT resource_id,permissions_json FROM resource_acl WHERE '+
           partition+" AND resource_kind='device' AND user_id=?",[...this.keys,id])
         users.push({userId:id,username:profile?.value.username,role:row.user_role,disabled:!!Number(row.disabled_ms),
-          revision:Number(row.policy_revision),capabilities:!grant?defaultCapabilities:Number(grant.revoked_ms) ||
+          revision:Number(row.policy_revision),roleIds:await this.taskAccess.roleIds(id,tx),capabilities:!grant?defaultCapabilities:Number(grant.revoked_ms) ||
           (Number(grant.expires_ms)>0 && Number(grant.expires_ms)<=Date.now())?[]:JSON.parse(grant.permissions_json),
           deviceAcl:Object.fromEntries(acl.map(item=>[item.resource_id,JSON.parse(item.permissions_json)]))})
       }
-      return {tenantId:this.keys[0],users,devices:this.resources()}
+      return {tenantId:this.keys[0],rootUserId:this.keys[1],users,devices:this.resources()}
     })
   }
+  private async delete(tx:SqlExecutor,actor:AuthorizationContext,userId:string,rows:UserRow[]) {
+    await tx.one('SELECT user_id FROM platform_users WHERE '+partition+' AND user_id=?'+tx.forUpdate,[...this.keys,userId])
+    if (await tx.one('SELECT 1 FROM platform_tasks WHERE '+partition+' AND submitter_user_id=? LIMIT 1'+tx.forUpdate,[...this.keys,userId])) {
+      throw new AgentConsoleError('user_has_tasks')
+    }
+    if (await tx.one('SELECT 1 FROM platform_external_clients WHERE '+partition+' AND default_submitter_user_id=? LIMIT 1'+tx.forUpdate,[...this.keys,userId])) {
+      throw new AgentConsoleError('user_is_submitter')
+    }
+    if (userId===this.keys[1] || userId===actor.actorUserId ||
+        !rows.some(row=>row.user_id!==userId && row.user_role==='owner' && !Number(row.disabled_ms))) return conflict()
+
+    const scope=[this.keys[0],userId]
+    const has = (table:string, condition='') => tx.one(
+      'SELECT 1 FROM '+table+' WHERE '+partition+condition+' LIMIT 1'+tx.forUpdate,scope)
+    if (await has('workflow_runs'," AND state_code IN ('RUNNING','PAUSED')") ||
+        await has('sql_exec_runs'," AND execution_state IN ('queued','running','unknown')") ||
+        await has('sql_exec_write_locks') ||
+        await has('p3_memory_commitments'," AND record_state IN ('pending','awaiting_approval','claimed','executing','unknown')")) {
+      throw new AgentConsoleError('user_has_unresolved_work')
+    }
+    const stopped = await tx.query<{run_json:string}>(
+      "SELECT run_json FROM workflow_runs WHERE "+partition+" AND state_code='STOPPED'"+
+      ' AND (run_json LIKE ? OR run_json LIKE ?)'+tx.forUpdate,
+      [...scope,'%"state":"RUNNING"%','%"state":"UNKNOWN"%'])
+    if (stopped.some(({run_json}) => (JSON.parse(run_json) as WorkflowRun).steps.some(
+      step => step.state==='RUNNING' || step.state==='UNKNOWN'))) {
+      throw new AgentConsoleError('user_has_unresolved_work')
+    }
+
+    for (const ownerId of [this.keys[1],userId]) {
+      const keys=[this.keys[0],ownerId,userId]
+      await tx.execute('DELETE FROM platform_user_roles WHERE '+partition+' AND user_id=?',keys)
+      await tx.execute('DELETE FROM identity_bindings WHERE '+partition+' AND user_id=?',keys)
+      await tx.execute('DELETE FROM collaborator_grants WHERE '+partition+' AND user_id=?',keys)
+      await tx.execute('DELETE FROM resource_acl WHERE '+partition+' AND user_id=?',keys)
+      await tx.execute("DELETE FROM platform_documents WHERE "+partition+" AND document_id=? AND document_kind IN ('console_credential','user_profile')",keys)
+    }
+    await tx.execute('DELETE FROM resource_acl WHERE '+partition+" AND resource_kind='device' AND resource_id IN (SELECT device_id FROM platform_devices WHERE "+partition+')',
+      [...this.keys,this.keys[0],userId])
+    await tx.execute('DELETE FROM platform_devices WHERE '+partition,[this.keys[0],userId])
+    await tx.execute('DELETE FROM platform_users WHERE tenant_id=? AND user_id=? AND (owner_user_id=? OR owner_user_id=?)',
+      [this.keys[0],userId,this.keys[1],userId])
+  }
+
   async manage(actor:AuthorizationContext,input:unknown,guard:()=>void) {
     if (actor.role!=='owner'||actor.source!=='console') return denied()
     if (!input||typeof input!=='object'||Array.isArray(input)) return invalid()
@@ -181,17 +231,33 @@ export class PlatformUsers {
       const row=rows.find(r=>r.user_id===userId)
       if (!row) throw new AgentConsoleError('not_found')
       if (Number(row.policy_revision)!==expectedRevision) return conflict()
+      if (action==='delete') {
+        only('userId','expectedRevision')
+        await this.delete(tx,actor,userId,rows)
+        guard()
+        return {ok:true}
+      }
       if (reset) {
         only('userId','expectedRevision','password')
         const old=await this.docs.read<ConsoleCredential>('console_credential',userId,tx)
         if (!old) return conflict()
         await this.docs.save('console_credential',userId,{...old.value,salt:reset.salt,hash:reset.hash,updatedAt:reset.createdAt},old.revision,tx)
       } else if (action==='update') {
-        only('userId','expectedRevision','role','disabled','capabilities','deviceAcl')
+        only('userId','expectedRevision','role','disabled','capabilities','deviceAcl','roleIds')
         const {role,disabled,deviceAcl}=body
         if ((role!=='owner'&&role!=='member')||typeof disabled!=='boolean'||!deviceAcl||typeof deviceAcl!=='object'||Array.isArray(deviceAcl)) return invalid()
         if ((disabled||role!=='owner') && !rows.some(r=>r.user_id!==userId&&r.user_role==='owner'&&!Number(r.disabled_ms))) return conflict()
-        await tx.execute('UPDATE platform_users SET user_role=? WHERE '+partition+' AND user_id=?',[role,...this.keys,userId])
+        if (body.roleIds!==undefined) await this.taskAccess.replaceUserRoles(tx,actor.actorUserId,userId,body.roleIds,['*'])
+        else if (row.user_role==='owner' && role==='member') {
+          // The migration's compatibility role must not preserve legacy owner power after demotion.
+          const roleIds=(await this.taskAccess.roleIds(userId,tx)).filter(id=>id!=='builtin:admin')
+          if (!roleIds.length) roleIds.push('builtin:member')
+          await this.taskAccess.replaceUserRoles(tx,actor.actorUserId,userId,roleIds,['*'])
+        }
+        for (const ownerId of new Set([this.keys[1],userId])) {
+          await tx.execute('UPDATE platform_users SET user_role=? WHERE tenant_id=? AND owner_user_id=? AND user_id=?',
+            [role,this.keys[0],ownerId,userId])
+        }
         await tx.execute("UPDATE identity_bindings SET disabled_ms=? WHERE "+partition+" AND user_id=? AND binding_kind='console'",
           [disabled?Date.now():0,...this.keys,userId])
         await this.grant(tx,userId,actor.actorUserId,selection(body.capabilities,capabilities))
@@ -208,7 +274,7 @@ export class PlatformUsers {
       guard()
       return {ok:true}
     })
-    if ('ok' in result && typeof userId==='string') this.changed(userId)
+    if ('ok' in result && typeof userId==='string') this.changed(userId,action==='delete' || body.disabled===true)
     return result
   }
 }

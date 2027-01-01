@@ -129,7 +129,7 @@ export function extractMemberLookupTerms(text = "") {
       while (term && term !== previous) {
         previous = term
         term = term
-          .replace(/^(?:这里是希洛|希洛|能不能告诉我|可不可以告诉我|能告诉我|告诉我|請問|请问|问一下|求问|你认识|你認識|你知道|你晓得|认识|認識|知道|晓得)\s*/, "")
+          .replace(/^(?:这里是(?:Hespera|希洛)|(?:Hespera|希洛)|能不能告诉我|可不可以告诉我|能告诉我|告诉我|請問|请问|问一下|求问|你认识|你認識|你知道|你晓得|认识|認識|知道|晓得)\s*/, "")
           .replace(/^(?:帮我|给我|替我|麻烦|请|把|将|看看|看下|看一下|查看|看|查查|查下|查一下|查询|查|读取|读|获取|改改|改下|改一下|修改|改)\s*/, "")
           .replace(/^[，,。.!！?？:：;；~～\s]+/, "")
           .trim()
@@ -227,7 +227,7 @@ export function escapeRegExp(text = "") {
 
 export function removeBotAnchors(text = "", botName = "", prefixes:unknown[] = []) {
   let result = String(text || "")
-  const anchors = uniqText([botName, ...(Array.isArray(prefixes) ? prefixes : []), "希洛", "这里是希洛"])
+  const anchors = uniqText([botName, ...(Array.isArray(prefixes) ? prefixes : []), "Hespera", "希洛", "这里是Hespera", "这里是希洛"])
   for (const anchor of anchors) {
     result = result.replace(new RegExp(escapeRegExp(anchor), "gi"), " ")
   }

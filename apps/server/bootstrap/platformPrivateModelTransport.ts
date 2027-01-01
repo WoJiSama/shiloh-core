@@ -3,6 +3,7 @@ import { addAbortListener, once } from 'node:events'
 import type { IncomingMessage } from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
+import { Readable } from 'node:stream'
 import tls from 'node:tls'
 
 const ipv4Excluded = new net.BlockList()
@@ -81,9 +82,15 @@ function verifyPeer(socket: net.Socket, address: string, family: number) {
 
 async function readResponse(response: IncomingMessage) {
   const status = response.statusCode ?? 0
-  if ((status < 200 || status >= 300 || status === 204 || status === 205) && status !== 403) {
+  if ((status < 200 || status >= 300 || status === 204 || status === 205) && ![400, 403, 422].includes(status)) {
     response.destroy()
     return new Response(null, { status })
+  }
+  const contentType = response.headers?.['content-type']
+  if (status !== 403) {
+    return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, {
+      status, ...(typeof contentType === 'string' ? { headers: { 'content-type': contentType } } : {}),
+    })
   }
   const parts: Buffer[] = []
   let received = 0
@@ -102,8 +109,17 @@ async function readResponse(response: IncomingMessage) {
   return new Response(new Uint8Array(Buffer.concat(parts, received)), { status })
 }
 
-export async function sendPrivateModelChat(base: URL, key: string, body: string, signal: AbortSignal): Promise<Response> {
-  const url = new URL('chat/completions', normalizePrivateModelEndpoint(base.href))
+export async function sendPrivateModelChat(base: URL, key: string, body: string, signal: AbortSignal, stream = false): Promise<Response> {
+  return sendPrivateModelRequest(base, 'chat/completions', key, signal, body, stream)
+}
+
+export function probePrivateModel(base: URL, key: string, signal: AbortSignal): Promise<Response> {
+  return sendPrivateModelRequest(base, 'models', key, signal)
+}
+
+async function sendPrivateModelRequest(base: URL, resource: 'chat/completions' | 'models', key: string, signal: AbortSignal,
+  body?: string, stream = false): Promise<Response> {
+  const url = new URL(resource, normalizePrivateModelEndpoint(base.href))
   const hostname = hostnameOf(url)
   let socket: net.Socket | undefined
   let secure: tls.TLSSocket | undefined
@@ -128,10 +144,11 @@ export async function sendPrivateModelChat(base: URL, key: string, body: string,
       // The checked TLS connection is the only connection the HTTP client can use.
       let receivedHeaders = false
       const request = https.request(url, {
-        createConnection: () => connected, method: 'POST', signal, maxHeaderSize: 16 * 1024,
+        createConnection: () => connected, method: body === undefined ? 'GET' : 'POST', signal, maxHeaderSize: 16 * 1024,
         headers: {
-          authorization: 'Bearer ' + key, accept: 'application/json', 'content-type': 'application/json',
-          'content-length': Buffer.byteLength(body), connection: 'close',
+          authorization: 'Bearer ' + key, accept: stream ? 'text/event-stream, application/json' : 'application/json',
+          ...(body === undefined ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }),
+          connection: 'close',
         },
       }, response => {
         receivedHeaders = true

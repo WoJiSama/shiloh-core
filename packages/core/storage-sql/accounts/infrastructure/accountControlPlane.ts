@@ -65,7 +65,7 @@ export function providerFailure(status: number, detail?: 'arrears' | 'banned'): 
 }
 
 export class AccountRouteError extends Error {
-  constructor(readonly code: 'no_route' | 'provider_rejected' | 'provider_usage_unknown') {
+  constructor(readonly code: 'no_route' | 'provider_rejected' | 'provider_usage_unknown', readonly failure?: KeyFailure) {
     super(code)
   }
 }
@@ -130,27 +130,30 @@ export class AsyncAccountControlPlane {
     eligible?: (route: ApiRoute) => boolean) {
     const { channels, keys } = await pool.snapshot(scope)
     const at = this.now()
+    const candidates: ApiChannel[] = []
     const available = new Map<string, AccountKey[]>()
-    for (const key of keys) {
-      if ((key.state !== 'active' && key.state !== 'cooling') || key.cooldownUntil > at || tried.has(this.keyIdentity(key))) continue
-      const siblings = available.get(key.channelId) ?? []
-      siblings.push(key)
-      available.set(key.channelId, siblings)
+    let failure: KeyFailure | undefined
+    const byChannel = new Map(keys.map(key => [key.channelId, [] as AccountKey[]]))
+    for (const key of keys) byChannel.get(key.channelId)!.push(key)
+    for (const channel of channels) {
+      if (channel.track !== 'api' || !channel.enabled || !Object.hasOwn(channel.aliases, model)) continue
+      const siblings = (byChannel.get(channel.channelId) ?? []).filter(key =>
+        key.state !== 'manual' && !tried.has(this.keyIdentity(key)) && (!eligible || eligible({ channel, key, model: channel.aliases[model]! })))
+      const usable = siblings.filter(key => (key.state === 'active' || key.state === 'cooling') && key.cooldownUntil <= at)
+      if (usable.length) {
+        candidates.push(channel)
+        available.set(channel.channelId, usable)
+      } else if (siblings.some(key => key.reason === 'rate_limited' && key.cooldownUntil > at)) {
+        failure = 'rate_limited'
+      } else if (!failure && siblings.some(key => key.reason === 'unauthorized')) {
+        failure = 'unauthorized'
+      }
     }
-    const candidates = channels.filter((channel): channel is ApiChannel => {
-      if (channel.track !== 'api' || !channel.enabled || !Object.hasOwn(channel.aliases, model)) return false
-      const siblings = available.get(channel.channelId)
-      if (!siblings) return false
-      if (!eligible) return true
-      const usable = siblings.filter(key => eligible({ channel, key, model: channel.aliases[model]! }))
-      available.set(channel.channelId, usable)
-      return usable.length > 0
-    })
     const channel = this.choose(candidates, affinity)
-    if (!channel) return
+    if (!channel) return { failure }
     const siblings = available.get(channel.channelId)!
     const key = siblings[Math.min(siblings.length - 1, Math.floor(this.random() * siblings.length))]!
-    return { channel, key, model: channel.aliases[model]! }
+    return { route: { channel, key, model: channel.aliases[model]! } }
   }
 
   private keyIdentity(key: AccountKey) {
@@ -172,8 +175,8 @@ export class AsyncAccountControlPlane {
     const affinityKey = this.affinityKey(billingScope, turn.affinityId, turn.model, 'api', routing.affinityPartition)
     const affinity = await this.readAffinity(affinityKey)
     const tried = new Set<string>()
-    let route = await this.pickApi(pool, poolScope, turn.model, affinity, tried, eligible)
-    if (!route) throw new AccountRouteError('no_route')
+    let { route, failure } = await this.pickApi(pool, poolScope, turn.model, affinity, tried, eligible)
+    if (!route) throw new AccountRouteError('no_route', failure)
     const reservation = { ...turn, accountId: route.channel.channelId, nowMs: this.now() }
     const capacity = routing.capacityBudgetId === undefined ? undefined : {
       ...reservation,
@@ -238,16 +241,19 @@ export class AsyncAccountControlPlane {
         throw new AccountRouteError('provider_usage_unknown')
       }
       if (!result.failure) break
+      failure = result.failure
       try {
         await pool.recordFailure(poolScope, route.key, result.failure, this.now(), this.delay(result.failure, result.retryAfterMs))
-        route = await this.pickApi(pool, poolScope, turn.model, affinity, tried, eligible)
+        const next = await this.pickApi(pool, poolScope, turn.model, affinity, tried, eligible)
+        route = next.route
+        failure = next.failure ?? failure
       } catch (error) {
         await settle({ kind: 'refunded', proof: 'not_billed', nowMs: this.now() })
         throw error
       }
     }
     await settle({ kind: 'refunded', proof: 'not_billed', nowMs: this.now() })
-    throw new AccountRouteError('provider_rejected')
+    throw new AccountRouteError('provider_rejected', failure)
   }
 
   async probe(scope: DataScope, channelId: string, keyId: string,

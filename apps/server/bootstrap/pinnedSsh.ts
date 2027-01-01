@@ -125,7 +125,7 @@ subprocess.run(["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--collect
                 "--setenv=XDG_STATE_HOME=" + state, "/usr/bin/node", binary, "--enroll-stdin", "--enroll-only"],
                input=bundle,
                check=True, timeout=35, **quiet)
-unit_config = ("[Unit]\nDescription=Shiloh Headless Host\n"
+unit_config = ("[Unit]\nDescription=Hespera Headless Host\n"
                "[Service]\nType=exec\nEnvironment=XDG_STATE_HOME=" + state +
                "\nExecStart=/usr/bin/node " + binary +
                "\nUnsetEnvironment=NODE_OPTIONS NODE_PATH\nRestart=on-failure\nNoNewPrivileges=true\nUMask=0077\n"

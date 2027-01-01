@@ -570,7 +570,7 @@ class MediaOutbox {
       timings.encode += Date.now() - encodeStartedAt
       const botRoot = ports.botIdentity(job.botId)
       const senderId = Number(job.botId || botRoot?.uin || 0) || 0
-      const senderName = botRoot?.nickname || "希洛"
+      const senderName = botRoot?.nickname || "Hespera"
       // 独立文本节点(如小红书简介全文):紧跟信息节点,不与媒体混排
       const textOnlyNodes = (Array.isArray(relay.textNodes) ? relay.textNodes : [])
         .map(text => String(text || "").trim())

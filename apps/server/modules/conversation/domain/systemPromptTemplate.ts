@@ -18,7 +18,7 @@ export function buildMainSystemPrompt({
   runtimeData = {},
   enhancedPrompts = "",
   mcpPrompts = "",
-  personaName = "希洛",
+  personaName = "Hespera",
   isPrivateChat = false,
   useHistoricalEvidence = false,
   platformCapabilities = PLATFORM_CAPABILITY_NOTES,

@@ -8,6 +8,7 @@ test('operation and status aliases have a single catalog entry and preserve argu
   for (const [name, id, argument] of [
     ['观测日志', 'operations', '失败'],
     ['希洛调试', 'operations', ''],
+    ['hespera调试', 'operations', ''],
     ['观测日志状态', 'observe', ''],
     ['消息管道状态', 'observe', ''],
   ]) {

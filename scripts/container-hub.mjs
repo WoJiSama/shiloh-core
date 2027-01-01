@@ -29,8 +29,13 @@ try {
       const {initializeStandardHost} = await import('../dist/backend/bootstrap/standaloneStandardHost.js')
       initializeStandardHost(config,{container:true})
     }
-    const {main} = await import('../dist/backend/bootstrap/standaloneAgent.js')
-    await main(['--config',config],{restartOnConfigSave:true})
+    const {startStandard, useStandardStartup} = await import('./start-standard.mjs')
+    const args = ['--config',config]
+    if (await useStandardStartup(args)) await startStandard(args)
+    else {
+      const {main} = await import('../dist/backend/bootstrap/standaloneAgent.js')
+      await main(args,{restartOnConfigSave:true})
+    }
   }
 } catch {
   console.error('The container command could not complete. Check the private state directory and release files.')

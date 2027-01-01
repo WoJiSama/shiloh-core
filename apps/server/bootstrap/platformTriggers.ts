@@ -7,6 +7,12 @@ import type { WorkflowEngine } from '../../../packages/core/control-plane/workfl
 import type { ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import { AutomationWebhookError, createAutomationWebhook, type WebhookSpec } from './automationWebhook.js'
 
+/** Unmodified definitions keep their default schedule. An explicit approval is bound to exactly one graph. */
+export function automationStatus(rule: {state: string; value: {graphHash: string}} | undefined, hash: string) {
+  const needsReapproval = rule?.state === 'enabled' && rule.value.graphHash !== hash
+  return { approved: !rule || (rule.state === 'enabled' && !needsReapproval), needsReapproval }
+}
+
 const id = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
 const ref = /^refs\/(?:heads|tags|pull)\/[A-Za-z0-9_./-]{1,240}$/u
 const webhookSecret = /^SHILOH_HOOK_[A-Z0-9_]{1,64}$/u

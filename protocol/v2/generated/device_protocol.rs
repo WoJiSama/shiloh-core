@@ -400,6 +400,11 @@ pub enum DeviceProtocolV2Frame {
         request_id: Identifier,
         ok: bool,
         message: String,
+        #[serde(rename = "errorCode")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        truncated: Option<bool>,
         #[serde(rename = "runId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         run_id: Option<Identifier>,
@@ -658,6 +663,8 @@ fn valid_pet_reply(value: &serde_json::Value) -> bool {
         && value.get("requestId").is_some_and(|field| valid_identifier(field))
         && value.get("ok").is_some_and(|field| field.is_boolean())
         && value.get("message").is_some_and(|field| field.as_str().is_some_and(|text| text.chars().count() >= 1 && text.chars().count() <= 3200))
+        && value.get("errorCode").map_or(true, |field| matches!(field.as_str(), Some("no_model" | "budget_exhausted" | "rate_limited" | "busy" | "timeout" | "turn_unknown" | "unauthorized" | "invalid_request" | "unavailable")))
+        && value.get("truncated").map_or(true, |field| field.is_boolean())
         && value.get("runId").map_or(true, |field| valid_identifier(field))
 }
 

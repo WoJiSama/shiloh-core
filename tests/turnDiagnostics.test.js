@@ -58,7 +58,7 @@ test("格式化输出包含分层/路由/守卫三块信息", () => {
     turnPlan: "chat|search|tools=searchInformationTool"
   })
   const text = formatTurnDiagnosticsText({ groupId: "123" })
-  assert.ok(text.includes("[希洛调试]"))
+  assert.ok(text.includes("[Hespera调试]"))
   assert.ok(text.includes("分层:task(intent:search) 2层/690c"))
   assert.ok(text.includes("层明细: memory=210 personaTone=480"))
   assert.ok(text.includes("已裁剪层: knowledge"))
@@ -100,6 +100,6 @@ test("命令接线:主链路 finally 记录诊断,命令规则已注册", async 
   const src = ["../apps/server/modules/host/infrastructure/chatPlugin.ts", "../apps/server/modules/tools/infrastructure/chatTurn.ts", "../apps/server/modules/conversation/application/smartConversation.ts"]
       .map(rel => fs.readFileSync(new URL(rel, import.meta.url), "utf8")).join("\n")
   assert.ok(src.includes("recordTurnDiagnostics({"), "主链路 finally 中记录回合诊断")
-  assert.ok(src.includes('reg: "^#希洛调试", fnc: "handleDebugDiagnostics"'), "命令规则已注册")
+  assert.ok(src.includes('reg: "^#(?:Hespera|希洛)调试", fnc: "handleDebugDiagnostics"'), "命令规则已注册")
   assert.ok(src.includes("async handleDebugDiagnostics(e:"), "命令处理方法存在")
 })

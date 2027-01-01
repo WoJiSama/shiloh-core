@@ -108,7 +108,7 @@ export class TurtleSoupManager {
 
   getSession(groupId:string):TurtleSoupSession|undefined { return this.sessions.get(groupId) }
 
-  // 问答进行中的群——这些群的主聊天人格(希洛)应整体静默,游戏主持人是唯一的bot声音
+  // 问答进行中的群——这些群的主聊天人格(Hespera)应整体静默,游戏主持人是唯一的bot声音
   playingGroupIds():Set<string> {
     const result = new Set<string>()
     for (const [groupId, session] of this.sessions) if (session.phase === 'playing' || session.phase === 'choosing') result.add(groupId)

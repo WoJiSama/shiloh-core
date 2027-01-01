@@ -35,8 +35,8 @@ export interface WsDeviceV2ServerOptions {
   authenticate(deviceId: string, token: string): boolean
   allowCapability?(deviceId: string, capability: string): boolean
   trustedTransport?(request: IncomingMessage): boolean
-  /** Commit/fingerprint this receipt atomically before returning. Throw on conflict or storage failure. */
-  acceptReceipt(receipt: DeviceReceipt): Awaitable<'accepted' | 'duplicate'>
+  /** Commit the receipt or prove it harmless to discard. Throw on conflict or storage failure. */
+  acceptReceipt(receipt: DeviceReceipt): Awaitable<'accepted' | 'duplicate' | 'discarded' | 'plan_rejected'>
   /** Revalidate all dispatch claims and the effective negotiated risk tier against Hub state. */
   authorizeJob?(deviceId: string, job: Dispatch, riskTier: JobRiskTier): Awaitable<boolean>
   /** Persist the start immediately before writing the frame, returning false on a duplicate or stale CAS. */
@@ -45,6 +45,7 @@ export interface WsDeviceV2ServerOptions {
   onStream?(deviceId: string, stream: Stream): Awaitable<boolean>
   onLive?(deviceId: string, frame: LiveReceive): Awaitable<void>
   onConnect?(deviceId: string): void
+  onDisconnect?(deviceId: string): void
   onRevoked?(deviceId: string): void
   now?: () => number
   authenticationTimeoutMs?: number
@@ -135,6 +136,8 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
     connection.queuedBytes = 0
     if (code) connection.ws.close(code, reason)
     else connection.ws.terminate()
+    const deviceId = connection.identity?.deviceId
+    if (deviceId && connections.get(deviceId) === connection) options.onDisconnect?.(deviceId)
   }
 
   function authenticated(connection: Connection): connection is Connection & { identity: Identity } {
@@ -325,8 +328,15 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
             ...(workflowPlan === undefined ? {} : { workflowPlan }),
             ...(workflowSessionId === undefined ? {} : { workflowSessionId }),
           }), disposition => {
-            if (disposition !== 'accepted' && disposition !== 'duplicate') { stop(connection); return false }
-            return enqueue(connection, { type: 'receipt_ack', executionId, leaseGeneration, disposition })
+            const terminal = disposition === 'discarded' || disposition === 'plan_rejected'
+            if (disposition !== 'accepted' && disposition !== 'duplicate' && !terminal) {
+              stop(connection)
+              return false
+            }
+            // v2 "duplicate" stops delivery without crediting the offered success.
+            // A rejected plan gets this ACK only after its failure has committed.
+            return enqueue(connection, { type: 'receipt_ack', executionId, leaseGeneration,
+              disposition: terminal ? 'duplicate' : disposition })
           })
         }
         stop(connection, 4002, 'frame_not_allowed')
@@ -419,7 +429,12 @@ export function createWsDeviceV2Server(options: WsDeviceV2ServerOptions) {
       try {
         const capability = liveCapabilities[frame.type]
         if (!connection.identity.capabilities.has(capability) || options.allowCapability?.(deviceId, capability) === false) return false
-        const valid = validateDeviceProtocolV2Frame(frame)
+        const valid = validateDeviceProtocolV2Frame(
+          frame.type === 'pet_reply' && !connection.identity.capabilities.has('desktop.pet.reply.v1')
+            ? { type: frame.type, requestId: frame.requestId, ok: frame.ok, message: frame.message,
+                ...(frame.runId === undefined ? {} : { runId: frame.runId }) }
+            : frame,
+        )
         return queueWork(connection, { bytes: Buffer.byteLength(JSON.stringify(valid)), work: () => {
           if (!authenticated(connection) || options.allowCapability?.(deviceId, capability) === false) return false
           return enqueue(connection, valid)

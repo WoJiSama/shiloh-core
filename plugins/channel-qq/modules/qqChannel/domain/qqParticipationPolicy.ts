@@ -13,14 +13,14 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = {
   groupChatEnabled: true,
   defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45_000,
-  wakeAliases: ['希洛', 'shiloh'],
+  wakeAliases: ['Hespera'],
   defaultGroupExtensions: ['qq-media-relay', 'qq-dice'],
   groupPolicies: [],
 }
 
 const hostAdminCommands = new Set([
   '检查', '更新', '强制更新', '状态',
-  '希洛更新', '希洛强制更新', 'shiloh更新', 'shiloh强制更新', '对话插件更新', '对话插件强制更新',
+  'hespera更新', 'hespera强制更新', '希洛更新', '希洛强制更新', 'shiloh更新', 'shiloh强制更新', '对话插件更新', '对话插件强制更新',
   ...agentChatCommandCatalog.filter(command => command.module === '管理').flatMap(command => command.aliases),
 ])
 

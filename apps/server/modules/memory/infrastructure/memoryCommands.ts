@@ -23,8 +23,8 @@ const CLEAR_GROUP_MEMORY_CONFIRM_TTL_MS = 30000
 return class MemoryCommandsPlugin extends ports.PluginBase {
   constructor() {
     super({
-      name: "shiloh-plugin 记忆与表达命令",
-      dsc: "#记忆状态 / #我的记忆 / #群记忆 / .表达学习 / .希洛反馈 等记忆管理命令",
+      name: "Hespera 记忆与表达命令",
+      dsc: "#记忆状态 / #我的记忆 / #群记忆 / .表达学习 / .Hespera反馈 等记忆管理命令",
       event: "message",
       priority: 1500,
       rule: [
@@ -43,7 +43,7 @@ return class MemoryCommandsPlugin extends ports.PluginBase {
         { reg: `^${personMemoryCommandText.disable}$`, fnc: "disableMyMemory" },
         { reg: `^${personMemoryCommandText.enable}$`, fnc: "enableMyMemory" },
         { reg: "^#清除群记忆$", fnc: "clearGroupMemory" },
-        { reg: "^[#＃.。]\\s*希洛反馈\\s+[\\s\\S]+$", fnc: "recordPersonaFeedback" },
+        { reg: "^[#＃.。]\\s*(?:Hespera|希洛)反馈\\s+[\\s\\S]+$", fnc: "recordPersonaFeedback" },
       ]
     })
   }

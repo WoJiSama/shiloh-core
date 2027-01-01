@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { scryptSync } from 'node:crypto'
+import { createHash, scryptSync } from 'node:crypto'
 import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -65,6 +65,58 @@ test('explicit token env is the only credential read and default setup/permissio
   assert.equal((await port.authenticate({ ...empty, token }, guard())).via, 'token', 'logout revokes its issued identity while the explicit automation token remains configured')
   assert.ok(reads.length > 0); await checkCredentialPath(path.dirname(f.file), 0o700)
   await assert.rejects(lstat(f.file), { code: 'ENOENT' })
+})
+
+test('SQL unknown-name shards isolate setup and real account locks', async t => {
+  const f = await fixture(t)
+  const owner = { tenantId: 'tenant', userId: 'owner', role: 'owner', capabilities: [], policyRevision: 1, grantGeneration: 1 }
+  let credential, passwordWrites = 0, registrationAttempts = 0
+  const port = await f.open({ directoryStore: {
+    keys: ['tenant', 'owner'],
+    initialized: async () => true,
+    hasUsers: async () => !!credential,
+    subscribe: () => () => {},
+    identity: async () => owner,
+    credential: async name => credential?.username === name.toLowerCase() ? { userId: 'owner', revision: 1, credential } : undefined,
+    register: async (user, guard, invitation) => {
+      guard()
+      if (invitation) { registrationAttempts++; throw new AgentConsoleError('forbidden') }
+      credential = user
+      return owner
+    },
+    password: async (_identity, user, _revision, guard) => { guard(); credential = user; passwordWrites++ },
+  } })
+  const shard = name => parseInt(createHash('sha256').update(name).digest('hex').slice(0, 2), 16) % 64
+  const colliders = []
+  for (let i = 0; colliders.length < 6; i++) {
+    const name = 'unknown-' + i
+    if (shard(name) === shard('admin')) colliders.push(name)
+  }
+  for (const name of colliders) await assert.rejects(f.login(port, name), code('unauthorized'))
+  // Registration shares a shard among names but uses a separate namespace from login.
+  const invite = 'x'.repeat(43)
+  for (const name of colliders.slice(0, 5)) {
+    await assert.rejects(port.run('register', { username: name, password: secret, code: invite }, empty, guard()), code('forbidden'))
+  }
+  await assert.rejects(port.run('register', { username: colliders[5], password: secret, code: invite }, empty, guard()), code('unauthorized'))
+  assert.equal(registrationAttempts, 5)
+  // More distinct unknown names than the old process-wide capacity must not
+  // displace a registered identity, including the owner.
+  const loggedIn = await f.setup(port)
+  for (let i = 0; i < 1024; i++) {
+    for (let n = 0; n < 5; n++) await assert.rejects(f.login(port, 'missing-' + i), code('unauthorized'))
+  }
+  assert.equal((await f.login(port, 'ADMIN')).username, 'admin')
+  for (let i = 0; i < 5; i++) await assert.rejects(f.login(port, 'admin', 'incorrect'), code('unauthorized'))
+  await assert.rejects(f.login(port, 'ADMIN'), code('unauthorized'))
+  const credentials = { ...empty, cookie: cookie(loggedIn) }
+  const principal = await port.authenticate(credentials, guard())
+  const password = () => port.run('password', { oldPassword: secret, newPassword: secret + '-new' }, credentials, { ...guard(), principal })
+  await assert.rejects(password(), code('unauthorized'))
+  assert.equal(passwordWrites, 0)
+  f.clock.at += 15 * 60_000 + 1
+  await password()
+  assert.equal(passwordWrites, 1)
 })
 
 test('a committed restart transfers only still-valid sessions with new request identities', async t => {

@@ -3,7 +3,7 @@
 > 完整威胁模型、攻击面边界、数据出机清单与发布检查：**[docs/SECURITY_BASELINE.md](docs/SECURITY_BASELINE.md)**。
 > 改动任何边界代码必须同一提交更新该文档。
 
-## Shiloh v2 (`AgentKernel`) 运行模式、信任域与核心红线
+## Hespera v2 (`AgentKernel`) 运行模式、信任域与核心红线
 
 | 模式 | 宿主确认的入口与范围 |
 | --- | --- |

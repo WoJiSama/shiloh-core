@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { automationStatus } from '../../apps/server/bootstrap/platformTriggers.js'
 import { createPlatformButler } from '../../apps/server/bootstrap/platformButler.js'
 import { DEFAULT_JARVIS_SETTINGS } from '../../apps/server/modules/storage/infrastructure/jarvisSettingsStore.js'
 import type { PlatformHub } from '../../apps/server/bootstrap/platformHub.js'
@@ -64,6 +65,25 @@ test('statistics use persisted data', async t => {
     [...keys, 'message-1', digest, 'scene', 1, 'user', JSON.stringify(row)])
   const stats = await call<{ stats: { total: { recv: number } } }>('stats.read')
   assert.equal(stats.stats.total.recv, 1)
+})
+
+test('an enabled rule with a changed graph stays inactive until the current version is confirmed', async t => {
+  const { call, db, scope } = await fixture(t)
+  const records = platformRecords(db, scope, 'automation_rules')
+  const ruleId = definition.graph.id
+  await records.put(ruleId, 'enabled', { graphHash: 'b'.repeat(64) })
+  type Result = { rules: { version: string; approved: boolean; needsReapproval: boolean }[] }
+  const stale = (await call<Result>('automation.list')).rules[0]!
+  assert.equal(stale.approved, false)
+  assert.equal(stale.needsReapproval, true)
+  const request = { ruleId, version: stale.version, approve: true }
+  const fresh = (await call<Result>('automation.decision', request)).rules[0]!
+  assert.equal(fresh.approved, true)
+  assert.equal(fresh.needsReapproval, false)
+  const stored = await records.get<{graphHash: string}>(ruleId)
+  assert.equal(stored?.value.graphHash, definition.hash)
+  assert.equal(automationStatus(stored, definition.hash).approved, true)
+  await assert.rejects(call('automation.decision', request), { code: 'conflict' })
 })
 
 test('automation changes fence stale versions and publish the scheduler state', async t => {

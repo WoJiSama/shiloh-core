@@ -6,7 +6,7 @@ import type { ChannelOutboundV1 } from '../../packages/plugin-sdk/contracts/chan
 import { ChannelNodeRegistry, channelSignature, type ChannelNodeHandlers } from '../../packages/core/control-plane/channels/infrastructure/channelNodeRegistry.js'
 import { createRemoteChannelAdapter } from '../../packages/core/control-plane/channels/infrastructure/remoteChannelAdapter.js'
 import { openDatabase } from '../../packages/core/storage-sql/sql/infrastructure/database.js'
-import { migrate } from '../../packages/core/storage-sql/sql/infrastructure/schema.js'
+import { identityTables, migrate } from '../../packages/core/storage-sql/sql/infrastructure/schema.js'
 import { nodeTables } from '../../packages/core/storage-sql/sql/infrastructure/migrations.js'
 import { createQqGatewayAdapter } from '../../plugins/channel-qq/adapter/gatewayAdapter.js'
 
@@ -21,7 +21,8 @@ const binding = 'qq-fixture'
 
 async function fixture(extra: Partial<ChannelNodeHandlers> = {}) {
   const db = await openDatabase(':memory:')
-  await migrate(db, 'apply', [{ version: 27, tables: nodeTables }])
+  await migrate(db, 'apply', [{ version: 27, tables: [...identityTables, ...nodeTables] }])
+  let clock = now
   const sent: ChannelOutboundV1[] = []
   const key = randomBytes(32)
   const handlers: ChannelNodeHandlers = {
@@ -35,10 +36,10 @@ async function fixture(extra: Partial<ChannelNodeHandlers> = {}) {
     async webApprovalUrl() { return 'https://console.example/approvals/task' },
     ...extra,
   }
-  const registry = new ChannelNodeRegistry(db, scope, handlers, () => now)
+  const registry = new ChannelNodeRegistry(db, scope, handlers, () => clock)
   function payload(value: unknown) {
     const raw = Buffer.from(JSON.stringify(value))
-    const timestamp = String(now)
+    const timestamp = String(clock)
     return { raw, headers: { timestamp, signature: channelSignature(key, 'inbound', binding, timestamp, raw) } }
   }
   async function register(quoted: boolean) {
@@ -51,7 +52,7 @@ async function fixture(extra: Partial<ChannelNodeHandlers> = {}) {
   }
   const packet = (parts: object[], changes = {}) => ({ post_type: 'message', message_type: 'private', sub_type: 'friend',
     user_id: senderId, self_id: accountId, message_id: '9001', sender: { user_id: senderId }, message: parts, ...changes })
-  return { db, registry, key, sent, register, packet, payload, async receive(value: unknown) {
+  return { db, registry, key, sent, register, packet, payload, advance(ms: number) { clock += ms }, async receive(value: unknown) {
     const { headers, raw } = payload(value)
     return registry.receive(binding, headers, raw, signal)
   } }
@@ -166,5 +167,76 @@ test('signed remote node routes commands, suppresses duplicate messages and send
     assert.deepEqual(await f.registry.sendNotice(binding, { kind: 'morning_report', text: 'Morning report' }, signal),
       { status: 'sent', messageId: '1122' })
     assert.deepEqual(sent, ['device desktop', 'Morning report'])
+  } finally { f.registry.close(); await f.db.close() }
+})
+
+const textEvent = { kind: 'message', address, senderId, messageId: '777', text: 'hello' }
+async function replyFixture(handlers: Partial<ChannelNodeHandlers>, deliver: () => Response) {
+  const f = await fixture(handlers)
+  const adapter = createRemoteChannelAdapter({ nodeId: binding, endpoint: 'http://127.0.0.1/outbound', signingKey: f.key,
+    fetch: async (_url, init) => {
+      f.sent.push(JSON.parse(Buffer.from(init?.body as Uint8Array).toString('utf8')).message)
+      return deliver()
+    } })
+  await f.registry.register({ nodeId: binding, adapter, owner: { senderId, address }, signingKey: f.key })
+  return f
+}
+const delivered = () => Response.json({ status: 'sent', messageId: '123' })
+
+test('retry the handler after failure but reuse its durable reply when only delivery failed', async () => {
+  let count = 0, outbound = 0
+  const f = await replyFixture({ async handleMessage() {
+    if (++count === 1) throw new Error('temporary model failure')
+    return 'answer ' + count
+  } }, () => ++outbound === 1 ? Response.json({ status: 'failed' }) : delivered())
+  try {
+    await assert.rejects(f.receive(textEvent), { reason: 'failed' })
+    await assert.rejects(f.receive(textEvent), { reason: 'failed' })
+    assert.equal((await f.db.query('SELECT * FROM channel_inbox')).length, 0)
+    await assert.rejects(f.receive({ ...textEvent, text: 'different' }), /denied/)
+    assert.deepEqual(await f.receive(textEvent), { kind: 'message' })
+    assert.deepEqual(await f.receive(textEvent), { kind: 'duplicate' })
+    assert.deepEqual(f.sent, Array(2).fill({ kind: 'message', text: 'answer 2' }))
+    assert.equal(count, 2)
+    assert.equal((await f.db.query('SELECT * FROM platform_documents')).length, 0)
+    assert.equal((await f.db.query('SELECT * FROM channel_inbox')).length, 1)
+  } finally { f.registry.close(); await f.db.close() }
+})
+
+test('only the successor can send and complete after the processing lease has expired', async () => {
+  let finish!: (text: string) => void, started!: () => void
+  const blocked = new Promise<string>(resolve => { finish = resolve })
+  const entered = new Promise<void>(resolve => { started = resolve })
+  let count = 0
+  const f = await replyFixture({ async handleMessage() {
+    if (++count === 1) { started(); return blocked }
+    return 'successor'
+  } }, delivered)
+  try {
+    const first = f.receive(textEvent)
+    await entered
+    await assert.rejects(f.receive(textEvent), { reason: 'busy' })
+    f.advance(80_000)
+    assert.deepEqual(await f.receive(textEvent), { kind: 'message' })
+    finish('stale')
+    await assert.rejects(first, { reason: 'busy' })
+    assert.deepEqual(f.sent, [{ kind: 'message', text: 'successor' }])
+    assert.deepEqual(await f.receive(textEvent), { kind: 'duplicate' })
+  } finally { f.registry.close(); await f.db.close() }
+})
+
+test('uncertain outbound receipts are observable and never automatically re-sent', async () => {
+  const notices: string[] = []
+  const f = await replyFixture({ async deliveryProblem(_nodeId, _eventId, reason) { notices.push(reason) } },
+    () => Response.json({status: 'failed', uncertain: true}))
+  try {
+    await assert.rejects(f.receive(textEvent), {reason: 'uncertain'})
+    f.advance(80_000)
+    await assert.rejects(f.receive(textEvent), {reason: 'uncertain'})
+    assert.deepEqual(notices, ['uncertain'])
+    assert.equal(f.sent.length, 1)
+    f.advance(86_400_000)
+    await f.registry.pruneDeliveries()
+    assert.equal((await f.db.query('SELECT * FROM platform_documents')).length, 0)
   } finally { f.registry.close(); await f.db.close() }
 })

@@ -237,7 +237,7 @@ export interface StandaloneJarvisRuntime {
 }
 
 const DEFAULT_JARVIS_PROMPT = [
-  '你是希洛，自然、简洁、可靠的个人协作伙伴。',
+  '你是Hespera，自然、简洁、可靠的个人协作伙伴。',
   '无论闲聊还是办正事、查询设备与执行任务，都始终保持统一的人格与称呼，收到明确任务时直接高效完成；涉及 L2 高危设备操作前务必等待对方明确确认。',
 ].join('\n')
 
@@ -904,13 +904,13 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const persona = resolveSessionPersona(sessionId)
     return {
       personaId: persona && safeId(persona.id) ? persona.id : 'default',
-      personaName: displayText(personaDisplayName(persona?.persona), 80) || displayText('希洛'),
+      personaName: displayText(personaDisplayName(persona?.persona), 80) || displayText('Hespera'),
     }
   }
 
   function resolvePersonaName(deviceId: string, sessionId?: string): string {
     return sessionId === undefined
-      ? displayText(personaDisplayName(resolveDevicePersona(deviceId)?.persona), 80) || displayText('希洛')
+      ? displayText(personaDisplayName(resolveDevicePersona(deviceId)?.persona), 80) || displayText('Hespera')
       : resolvePersonaInfo(sessionId).personaName
   }
 
@@ -1361,8 +1361,8 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
         return { id, title: displayText(title) || displayText('Approval required'), riskTier, createdAt,
           ...(summary && allowsText(summary) ? { summary } : {}) }
       })
-    const availablePersonas = (options.personaCatalog?.listPersonas() ?? [{ id: 'default', name: '希洛' }])
-      .filter(({ id }) => safeId(id)).slice(0, 128).map(({ id, name }) => ({ id, name: displayText(name, 80) || displayText('希洛') }))
+    const availablePersonas = (options.personaCatalog?.listPersonas() ?? [{ id: 'default', name: 'Hespera' }])
+      .filter(({ id }) => safeId(id)).slice(0, 128).map(({ id, name }) => ({ id, name: displayText(name, 80) || displayText('Hespera') }))
     return { devices, recentTasks, pendingApprovals, availablePersonas, sessions }
   }
 
@@ -1401,7 +1401,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const records = await storage.working.listRecentMessages(ownerScope(sessionId), { limit, roles: ['user', 'assistant'], now: now() })
     const messages = records.flatMap(({ id, role, senderName, text, createdAt }) => {
       if ((role !== 'user' && role !== 'assistant') || !safeId(id) || !Number.isSafeInteger(createdAt) || createdAt < 0) return []
-      return [{ id, role, author: displayText(senderName, 80) || displayText(role === 'user' ? 'Owner' : '希洛'),
+      return [{ id, role, author: displayText(senderName, 80) || displayText(role === 'user' ? 'Owner' : 'Hespera'),
         text: displayText(text, 16_000) || (text ? displayText('[内容已隐藏]') : ''), ts: createdAt }]
     })
     return {
@@ -1437,7 +1437,7 @@ export function createStandaloneJarvisRuntime(options: StandaloneJarvisRuntimeOp
     const category = bubbleCategory(event)
     const { severity } = event
     if (severity !== 'critical' && category !== 'approval' && isQuietHoursNow()) return
-    const title = displayText(event.title, 160) || displayText('希洛通知')
+    const title = displayText(event.title, 160) || displayText('Hespera通知')
     const message = displayText(event.summary, 1_000) || title
     const commitmentId = event.payload.commitmentId ?? event.payload.id
     if (livingEnabled() && (category === 'alert' || category === 'approval')) moodService?.alert(title)

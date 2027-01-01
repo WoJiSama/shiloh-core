@@ -19,7 +19,7 @@ return class CommandHelp extends Plugin {
   pluginRoot:string
   constructor() {
     super({
-      name: "shiloh-plugin命令总表",
+      name: "Hespera 命令总表",
       dsc: ".命令 / .帮助 查看全部命令；.命令 <模块> 看分模块；.命令 导出 生成文档；网页管理页同步挂载",
       event: "message",
       priority: 500,

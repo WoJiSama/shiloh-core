@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
-import { openPlatformModels, ownerChatAlias } from '../../apps/server/bootstrap/platformModels.js'
+import { modelBudgetWindow, openPlatformModels, ownerChatAlias } from '../../apps/server/bootstrap/platformModels.js'
 import { sealModelKey } from '../../apps/server/bootstrap/standaloneModelCredentials.js'
 import { AccountRepository, accountTables } from '../../packages/core/storage-sql/accounts/infrastructure/accounts.js'
 import { AccountPoolRepository } from '../../packages/core/storage-sql/accounts/infrastructure/accountPool.js'
@@ -16,6 +16,7 @@ const baseUrl = 'https://example.invalid/v1/'
 const primarySecret = 'synthetic-primary-fixture'
 const secondSecret = 'synthetic-alternate-fixture'
 const id = (slot: string, index: number) => 'v8-' + createHash('sha256').update(JSON.stringify([slot, index])).digest('hex').slice(0, 32)
+const { publicId: publicBudget } = modelBudgetWindow(Date.now())
 
 async function fixture(fetch: typeof globalThis.fetch) {
   const folder = mkdtempSync(path.join(process.cwd(), '.platform-model-fixture-'))
@@ -66,7 +67,7 @@ test('model sync preserves migrated routing and spends one call unit without exp
     assert.ok(!JSON.stringify(initial).includes(primarySecret))
     assert.equal(models.allowsText('token ' + primarySecret), false)
     assert.equal(await models.chat('hello', f.options.signal), 'ready')
-    assert.equal((await f.budgets.budget(scope, 'platform-model-calls'))?.used, 1)
+    assert.equal((await f.budgets.budget(scope, publicBudget))?.used, 1)
     assert.equal((await f.repo.snapshot(scope)).keys.find(key => key.channelId === id('model', 0))?.state, 'disabled')
     const alternate = initial.channels.find(channel => channel.channelId === id('model', 1))
     const alternateKey = initial.keys.find(key => key.channelId === id('model', 1))
@@ -83,7 +84,7 @@ test('ambiguous upstream failure never retries or refunds its reservation', asyn
     const models = await openPlatformModels(f.options)
     await assert.rejects(models.chat('hello', f.options.signal), /provider_usage_unknown/u)
     assert.equal(dispatched, 1)
-    assert.deepEqual(await f.budgets.budget(scope, 'platform-model-calls'), { limit: 4, held: 1, used: 0 })
+    assert.deepEqual(await f.budgets.budget(scope, publicBudget), { limit: 4, held: 1, used: 0 })
   } finally { await f.close() }
 })
 
@@ -110,7 +111,7 @@ test('owner vectors require explicit private scope, a bound key and one dedicate
   assert.equal(await models.ownerQueryEmbedding(primarySecret, f.options.signal), undefined)
   assert.deepEqual(await models.ownerQueryEmbedding('query', f.options.signal), { queryEmbedding: [0.5, -1], embeddingModel: 'fixture-vector' })
   assert.deepEqual(observed, ['https://vector.invalid/v1/embeddings'])
-  assert.deepEqual(await f.budgets.budget(scope, 'platform-model-calls'), { limit: 4, held: 0, used: 1 })
+  assert.deepEqual(await f.budgets.budget(scope, publicBudget), { limit: 4, held: 0, used: 1 })
 })
 
 test('generic provider denials do not quarantine a key and error codes cannot override 429 or 503', async t => {
@@ -165,7 +166,7 @@ test('cancellation after durable dispatch but before transport releases the rese
   await assert.rejects(models.chat('hello', stop.signal), /provider_rejected/u)
   assert.equal(requests, 0)
   assert.equal((await f.budgets.reservations(scope, 'REFUNDED')).length, 1)
-  assert.deepEqual(await f.budgets.budget(scope, 'platform-model-calls'), { limit: 4, held: 0, used: 0 })
+  assert.deepEqual(await f.budgets.budget(scope, publicBudget), { limit: 4, held: 0, used: 0 })
 })
 
 test('known 401/429 refusals release one reservation even if discarding the response fails', async t => {
@@ -181,7 +182,7 @@ test('known 401/429 refusals release one reservation even if discarding the resp
   await assert.rejects(models.chat('hello', f.options.signal), /provider_rejected/u)
   assert.deepEqual(attempted, ['example.invalid', 'alternate.invalid'])
   assert.equal((await f.budgets.reservations(scope, 'REFUNDED')).length, 1)
-  assert.deepEqual(await f.budgets.budget(scope, 'platform-model-calls'), { limit: 4, held: 0, used: 0 })
+  assert.deepEqual(await f.budgets.budget(scope, publicBudget), { limit: 4, held: 0, used: 0 })
   const { keys } = await f.repo.snapshot(scope)
   assert.equal(keys.find(key => key.channelId === id('model', 0))?.state, 'disabled')
   assert.equal(keys.find(key => key.channelId === id('model', 1))?.state, 'cooling')
@@ -200,7 +201,7 @@ test('transport abort after invocation freezes usage without calling another pro
   await assert.rejects(models.chat('hello', stop.signal), /provider_usage_unknown/u)
   assert.equal(requests, 1)
   assert.equal((await f.budgets.reservations(scope, 'UNKNOWN')).length, 1)
-  assert.deepEqual(await f.budgets.budget(scope, 'platform-model-calls'), { limit: 4, held: 1, used: 0 })
+  assert.deepEqual(await f.budgets.budget(scope, publicBudget), { limit: 4, held: 1, used: 0 })
 })
 
 test('only explicit SHILOH_MODEL environment references are accepted for account provisioning', async t => {

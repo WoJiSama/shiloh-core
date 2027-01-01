@@ -318,8 +318,8 @@ const STEPS = [
   { id: "140", group: "连发检定", cmd: ".draw 示例.牌堆不存在", as: "member", expect: /牌组「示例\.牌堆不存在」不存在/, note: "防误拆:参数含点不拆分" },
   // 2026-09-28 退群命令守卫(用户需求:@机器人 .bot off 才退群)
   { id: "141", group: "退群守卫", cmd: ".bot off", as: "admin", expect: /退群命令需要先艾特我/, note: "无艾特不退" },
-  { id: "142", group: "退群守卫", cmd: ".bot off", as: "admin", withAtBot: true, validate: r => (r.allText.includes("希洛先走了") && r.files.some(f => String(f).includes("set_group_leave")) ? null : "应有告别语并真实调用退群API"), note: "@机器人 .bot off=退群" },
-  { id: "143", group: "退群守卫", cmd: ".bot off", as: "member", withAtBot: true, expect: /只有主人或群主\/管理员可以让希洛退群/, note: "艾特了但无权限" },
+  { id: "142", group: "退群守卫", cmd: ".bot off", as: "admin", withAtBot: true, validate: r => (r.allText.includes("Hespera先走了") && r.files.some(f => String(f).includes("set_group_leave")) ? null : "应有告别语并真实调用退群API"), note: "@机器人 .bot off=退群" },
+  { id: "143", group: "退群守卫", cmd: ".bot off", as: "member", withAtBot: true, expect: /只有主人或群主\/管理员可以让Hespera退群/, note: "艾特了但无权限" },
   { id: "133", group: "帮助主题", cmd: ".help 完全不存在的主题xyz", as: "member", expect: /没有找到「完全不存在的主题xyz」[\s\S]*COC 骰娘/, note: "未知主题回退全量" },
   { id: "134", group: "帮助主题", cmd: ".骰娘帮助", as: "member", expect: /COC 骰娘[\s\S]*\.log new/, note: "全量帮助不受影响" },
   // 2026-09-28 贴头轮数(用户需求:.ra3#格斗90)
@@ -353,7 +353,7 @@ STEPS.push(
   { id: "156", group: "全量审计", cmd: ".组队 猎犬小队 clear", as: "admin", expect: /清空了团队 猎犬小队/, note: "组队清空" },
   { id: "157", group: "全量审计", cmd: ".stat", as: "admin", validate: r => (/检定统计/.test(r.allText) || /还没有检定记录/.test(r.allText) ? null : "应输出统计或无记录提示"), note: "团录统计" },
   { id: "158", group: "全量审计", cmd: ".who 甲 乙 丙", as: "member", validate: r => (/随机分配结果：/.test(r.allText) && new Set(r.allText.match(/→ (甲|乙|丙)/g)).size === 3 ? null : "应随机置换分配"), note: "who 随机分配" },
-  { id: "159", group: "全量审计", cmd: ".ping", as: "member", expect: /pong！希洛在线/, note: "存活检测" },
+  { id: "159", group: "全量审计", cmd: ".ping", as: "member", expect: /pong！Hespera在线/, note: "存活检测" },
   { id: "160", group: "别名合同", cmd: ".ra 偵查", as: "member", validate: r => (/偵查 检定：1D100=\d+\/25 /.test(r.allText) || /侦查 检定：1D100=\d+\/25 /.test(r.allText) ? null : "繁体偵查应按官方默认25判档"), note: "繁体别名+官方默认" },
   { id: "161", group: "别名合同", cmd: ".st 聆聽 45", as: "admin", expect: /人物卡已更新/, note: "繁体录入(admin卡未锁)" },
   { id: "162", group: "别名合同", cmd: ".ra 聆听", as: "admin", validate: r => (/聆听 检定：1D100=\d+\/45 /.test(r.allText) ? null : "简体检定应命中繁体录入的45"), note: "读写别名互通(候选键)" },

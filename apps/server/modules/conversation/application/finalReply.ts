@@ -319,7 +319,7 @@ async function handleTextResponse(host:FinalReplyHost, content:string, e:FinalEv
       ports.rememberPersonaReply(Object.assign(Object.create(turnEvent), {message_id: deliveredMessageId}), output, personaSnapshot)
       ports.rememberStyleReply(e, output, host.config.globalStyleLearning)
     } catch (error) {
-      logger.warn(`[希洛反馈] 记录最近回复或自主风格轮次失败: ${error instanceof Error ? error.message : String(error)}`)
+      logger.warn(`[Hespera反馈] 记录最近回复或自主风格轮次失败: ${error instanceof Error ? error.message : String(error)}`)
     }
 
     // 保存到 messages 数组

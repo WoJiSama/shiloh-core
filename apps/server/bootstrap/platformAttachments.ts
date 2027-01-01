@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
-import type { JarvisChatAttachmentDto } from '../../../packages/plugin-sdk/contracts/jarvisWebAttachments.js'
+import { readStandardWebChatAttachment, WEB_CHAT_MAX_ATTACHMENTS, WEB_CHAT_MAX_FILE_BYTES,
+  type JarvisChatAttachmentDto } from '../../../packages/plugin-sdk/contracts/jarvisWebAttachments.js'
 
 export type MessageFile={metadata:JarvisChatAttachmentDto;digest:string;text?:string;data?:string}
 const invalid=():never=>{throw new AgentConsoleError('invalid_request')}
@@ -25,13 +26,21 @@ export function messageFile(name:unknown,content:unknown,allows:(text:string)=>b
     return {digest,metadata:{...meta,kind:'file',status:'full_text',mime:'text/plain'},text}
   } finally { bytes.fill(0) }
 }
-export function chatFiles(raw:unknown,allows:(text:string)=>boolean) {
-  if(raw===undefined) return []
-  if(!Array.isArray(raw)||raw.length>8) return invalid()
-  return raw.map(item=>{
-    if(!item || typeof item!=='object'||Object.keys(item).some(k=>!['kind','mime','name','base64'].includes(k))) return invalid()
-    const file=messageFile(item.name,item.base64,allows)
-    if(file.metadata.kind!==item.kind || file.metadata.sizeBytes!>1572864 || (file.data && item.mime && item.mime!==file.metadata.mime)) return invalid()
-    return file
+export function chatFiles(raw: unknown, allows: (text: string) => boolean): MessageFile[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > WEB_CHAT_MAX_ATTACHMENTS) return invalid()
+  return raw.map(item => {
+    if (!item || typeof item !== 'object' || Object.keys(item).some(key => !['kind', 'mime', 'name', 'base64'].includes(key)) ||
+      typeof item.name !== 'string' || !allows(item.name) || typeof item.base64 !== 'string' ||
+      item.base64.length > Math.ceil(WEB_CHAT_MAX_FILE_BYTES / 3) * 4) return invalid()
+    const bytes = Buffer.from(item.base64, 'base64')
+    try {
+      if (bytes.toString('base64') !== item.base64) return invalid()
+      const file = readStandardWebChatAttachment(item.name, bytes)
+      if (!file || file.metadata.kind !== item.kind || (file.text !== undefined && !allows(file.text)) ||
+        (file.metadata.kind === 'image' && item.mime !== undefined && item.mime !== file.metadata.mime)) return invalid()
+      return { ...file, digest: createHash('sha256').update(bytes).digest('hex'),
+        ...(file.metadata.kind === 'image' ? { data: 'data:' + file.metadata.mime + ';base64,' + item.base64 } : {}) }
+    } finally { bytes.fill(0) }
   })
 }

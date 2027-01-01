@@ -48,7 +48,7 @@ async function fixture(t) {
     const config = readStandaloneAgentConfig(file, {})
     config.console = { ...config.console, host: '127.0.0.1', port: 0 }
     const stop = new AbortController()
-    host = await openStandardHost(config, { signal: stop.signal, onLost: () => stop.abort() })
+    host = await openStandardHost(config, { hostMode: 'compat', signal: stop.signal, onLost: () => stop.abort() })
     const login = await call('/api/auth/' + action, { username: 'operator', password: 'local-cli-config-test-only' })
     await expect(login, 200)
     cookie = login.headers.get('set-cookie').split(';')[0]

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { importBilibiliHost as load } from './helpers/bilibiliQualitySource.mjs'
 
-const [{ createStandaloneAgentConsole }, { AGENT_CONSOLE_SERVICES, AgentConsoleError },
+const [{ createStandaloneAgentConsole, standardReadinessPath }, { AGENT_CONSOLE_SERVICES, AgentConsoleError },
   { agentBindingToken, agentConversationKey }] = await Promise.all([
   load('bootstrap/standaloneAgentConsole.js'), load('contracts/agentConsole.js'), load('modules/runtime/domain/agentBindings.js'),
 ])
@@ -73,6 +73,38 @@ async function fixture(t, services = [], extra = {}) {
   return { app, base, options, auth, authority, bindings, permissions, calls, principal, request, select,
     setHostCurrent: value => { current = value }, setSessionCurrent: value => { sessionCurrent = value } }
 }
+
+test('channel inbound exposes retryable errors and ambiguous receipts separately from invalid traffic', async t => {
+  const f = await fixture(t, [], { async channelInbound(id) {
+    if (id === 'bad') throw new Error('invalid channel')
+    throw new AgentConsoleError(id === 'unknown' ? 'commit_outcome_unknown' : 'unavailable')
+  } })
+  const post = id => f.request('/channel/v1/' + id + '/inbound', { method: 'POST', token: false, body: {} })
+  assert.equal((await post('bad')).status, 403)
+  for (const [id,code] of [['unknown','commit_outcome_unknown'],['retry','unavailable']]) {
+    const result = await post(id)
+    assert.equal(result.status, 503)
+    assert.equal(result.data.error, code)
+  }
+})
+
+test('standard readiness uses direct loopback and tracks the current host authority without credentials', async t => {
+  const f = await fixture(t, [], { standardReadiness: true })
+  const ready = await f.request(standardReadinessPath, { token: false })
+  assert.equal(ready.status, 200)
+  assert.deepEqual(ready.data, { ready: true, pid: process.pid, hostMode: 'standard' })
+  assert.equal(ready.response.headers.get('cache-control'), 'no-store')
+  for (const headers of [{ origin: f.base }, { 'x-forwarded-for': '127.0.0.1' }, { forwarded: 'for=127.0.0.1' }]) {
+    assert.equal((await f.request(standardReadinessPath, { token: false, headers })).status, 404)
+  }
+  assert.equal((await f.request(standardReadinessPath + '?ignored', { token: false })).status, 404)
+  assert.equal((await f.request(standardReadinessPath, { token: false, method: 'POST' })).status, 405)
+  f.setHostCurrent(false)
+  const unavailable = await f.request(standardReadinessPath, { token: false })
+  assert.equal(unavailable.status, 503)
+  assert.deepEqual(unavailable.data, { ready: false, pid: process.pid, hostMode: 'standard' })
+  assert.equal((await (await fixture(t)).request(standardReadinessPath)).status, 404)
+})
 
 test('the standalone HTTP boundary serves existing static assets and exposes known uninstalled capabilities as 503', async t => {
   const f = await fixture(t)

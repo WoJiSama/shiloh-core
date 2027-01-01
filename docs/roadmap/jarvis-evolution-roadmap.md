@@ -1,4 +1,4 @@
-# Shiloh Core → 全设备个人管家（Jarvis）架构演进路线图
+# Hespera Core → 全设备个人管家（Jarvis）架构演进路线图
 
 > **制定日期**：2026-12-03  
 > **状态**：已对齐共识，启动 Phase 0  
@@ -8,7 +8,7 @@
 
 ## 一、终局定位与核心架构共识
 
-本项目将在当前仓库**原地演进**，从早期的「QQ 群聊多租户角色插件」重构为「**中心大脑 + 全设备可插拔扩展的个人管家（Jarvis）**」，同时保留希洛鲜明、自然、有生活感的灵魂——但彻底消除“为了拟人而过度拟人”造成的硬编码、规则打架与体验怪异。
+本项目将在当前仓库**原地演进**，从早期的「QQ 群聊多租户角色插件」重构为「**中心大脑 + 全设备可插拔扩展的个人管家（Jarvis）**」，同时保留Hespera鲜明、自然、有生活感的灵魂——但彻底消除“为了拟人而过度拟人”造成的硬编码、规则打架与体验怪异。
 
 ### 六项架构铁律
 
@@ -43,7 +43,7 @@
 |---|---|---|---|
 | **核心对话与记忆** | 仿真对话、人物记忆、群记忆、对话摘要、语义检索 RAG、统一认知、承诺账本 | **已迁移至 Core**（但与旧 `memoryManager` / `SemanticMemoryStore` / `globalStyleLearner` / `emotionManager` 并存） | Phase 0 修复 Bug 与误判；Phase 1 收敛 25 套记忆为 3 层统一存储接口 |
 | **QQ 垂直玩法** | 骰娘 + 团录、三角洲、海龟汤、赛马娘、多平台搬运（B 站/抖音/小红书/YouTube/Pixiv）、B 站高清授权、BT/磁力、群管/入群验证、本地表情包、QQ 空间/红包/送礼 | **已迁移至 Core**（`standaloneAgent.ts` + `agentRuntime.ts` 均已装配） | Phase 2 从 `src/core/` 拆离为独立可挂载扩展包，保持功能可用但不污染核心契约 |
-| **命令与观测** | `#观测日志` / `#希洛调试` | **存在覆盖 Bug**（`operations` 覆盖 `observe` 别名但缺 `case`） | **Phase 0 立即修复** |
+| **命令与观测** | `#观测日志` / `#Hespera调试` | **存在覆盖 Bug**（`operations` 覆盖 `observe` 别名但缺 `case`） | **Phase 0 立即修复** |
 | **旧插件专属命令** | `#bl更新`（`apps/update.js`）、`ThinkingForward.js`、`.意图影子` | 未迁移（属 Yunzai 宿主耦合逻辑） | 独立 Core 走发布包/Git 部署，可直接退役 |
 | **旧工具差异项** | `GithubTool`（读公开仓库/Issue）、`EmojiSearchTool`（联网搜表情）、`VoiceTool`（火山 TTS） | `VoiceTool` 已迁 `agentVoiceTool`（旧配置未开）；`GithubTool` 部分被 `agentRepositoryTools` 与订阅替代；`EmojiSearchTool` 未独立迁入 Core | 按需补齐为标准 MCP / 轻量工具，不阻断旧壳清理 |
 | **历史数据与账号** | 47/51 条缺来源证明的旧群长期记忆、2 个待扫码 NapCat QQ 账号、旧配置中停用的 4 个 MCP 服务 | 保留在旧备份/旧分区（见 `docs/project-status.md`） | 历史记忆保留只读归档，不污染新库；2 个账号与 MCP 按需在控制台重新启用 |
@@ -68,7 +68,7 @@ flowchart TD
   - 修复 [semanticMemoryWebApp.ts](file:///d:/code/shiloh-plugin/src/modules/memory/infrastructure/semanticMemoryWebApp.ts) 未鉴权泄露管理令牌、只读令牌越权写操作、路径穿越及 SSR XSS。
   - 修复 [agentIntelligence.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/domain/agentIntelligence.ts) 私聊历史被三元运算符整段丢弃的 Bug。
   - 修复 [replyRendering.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/application/replyRendering.ts) 多处损坏正则。
-  - 修复 [agentChatCommand.ts](file:///d:/code/shiloh-plugin/src/modules/runtime/domain/agentChatCommand.ts) / [agentRuntime.ts](file:///d:/code/shiloh-plugin/src/core/agentRuntime.ts) `#观测日志`、`#希洛调试` 被阴影覆盖失效。
+  - 修复 [agentChatCommand.ts](file:///d:/code/shiloh-plugin/src/modules/runtime/domain/agentChatCommand.ts) / [agentRuntime.ts](file:///d:/code/shiloh-plugin/src/core/agentRuntime.ts) `#观测日志`、`#Hespera调试` 被阴影覆盖失效。
   - 修复 [forbiddenWordGuard.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/domain/forbiddenWordGuard.ts) `/pattern/i` 正则 flag 失效。
   - 修复 [JinyanTool.ts](file:///d:/code/shiloh-plugin/src/modules/qqTools/infrastructure/JinyanTool.ts) 漏传 `target` 静默随机禁言成员的危险行为。
   - 修复 [textConversation.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/infrastructure/textConversation.ts) 存在群记忆时清空多轮短历史的问题，以及 `groundFinalReply` 未传入重试导致随口一句话被硬替换成任务故障文案。
@@ -77,7 +77,7 @@ flowchart TD
   - [replySanitizer.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/domain/replySanitizer.ts)：停止暴力删除正常句首连接词（`"首先/其次/然后/最后/接下来"`）及 `"综上/值得注意的是/随时找我"`，保留安全脱敏与真实伪工具调用剥离；修复贪婪正则与过度宽泛的 `looksLikeToolArguments`。
   - [personaReplyGuard.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/domain/personaReplyGuard.ts) & [chatFailureReply.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/domain/chatFailureReply.ts)：废除整段覆写成 `"你说得对，刚才那几句有点顶着你说了..."`、废除删除 `"抱歉"` / `"我是AI"` / `"建议您→可以"` 的语义破坏改写与 6 句硬编码装傻轮播，改为纯提示词约束与安全兜底。
   - [diagnosticContext.ts](file:///d:/code/shiloh-plugin/src/modules/conversation/domain/diagnosticContext.ts)：收紧触发条件——**必须同时存在真实设备/硬件上下文**才启用电气/温度排障校验，杜绝日常问 `"怎么办"` / `"今天30℃"` 被强制覆写。
-  - [builtinToolManifests.ts](file:///d:/code/shiloh-plugin/src/modules/tools/domain/builtinToolManifests.ts)：把 BT 选号正则降级出 `syntax` 强制直通（防止 `"选第2个"` 误触发磁力下载）；清理 `"我的星怒"` 不雅描述与写死的 `"中文翻译（希洛）"`（[ForgetGroupKnowledgeTool.ts](file:///d:/code/shiloh-plugin/src/modules/knowledge/infrastructure/ForgetGroupKnowledgeTool.ts) 同步清理）。
+  - [builtinToolManifests.ts](file:///d:/code/shiloh-plugin/src/modules/tools/domain/builtinToolManifests.ts)：把 BT 选号正则降级出 `syntax` 强制直通（防止 `"选第2个"` 误触发磁力下载）；清理 `"我的星怒"` 不雅描述与写死的 `"中文翻译（Hespera）"`（[ForgetGroupKnowledgeTool.ts](file:///d:/code/shiloh-plugin/src/modules/knowledge/infrastructure/ForgetGroupKnowledgeTool.ts) 同步清理）。
   - [emotionManager.ts](file:///d:/code/shiloh-plugin/src/modules/memory/application/emotionManager.ts)：修复单字子串误伤（`'烦'`/`'菜'`/`'牛'`/`'棒'`/`'强'`）并移除要求 AI `"回复比较敷衍"` / `"想尽快结束对话"` 的反效果提示词。
   - [simulationRuntime.ts](file:///d:/code/shiloh-plugin/src/modules/simulation/infrastructure/simulationRuntime.ts)：修复群里 `@` 机器人时跳过长程语义召回的问题；去掉预算提示里硬编码的 `"喵"`；移除 `rhythm.ts` 对主人指令强行装困的干扰文案，改为仅在空闲/公域主动互动中体现柔和节律。
   - [personMemoryContext.ts](file:///d:/code/shiloh-plugin/src/modules/memory/infrastructure/personMemoryContext.ts)：修复单用户 opt-out 牵连全机器人所有群禁用摘要/情节/向量检索的“全局核弹开关”问题（按场景和发言者精准隔离，而非全服一刀切）。

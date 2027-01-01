@@ -1,6 +1,6 @@
 # 渠道接入
 
-Shiloh 的插件 API 仍为版本 2。渠道通过独立的 [ChannelAdapterV1](adapter-v1.md) 契约转换消息和声明式卡片。QQ OneBot 在现有连接内复用同一入站解码器；群聊、好友聊天、图片与引用处理仍由 QQ 插件负责。
+Hespera 的插件 API 仍为版本 2。渠道通过独立的 [ChannelAdapterV1](adapter-v1.md) 契约转换消息和声明式卡片。QQ OneBot 在现有连接内复用同一入站解码器；群聊、好友聊天、图片与引用处理仍由 QQ 插件负责。
 
 示例渠道默认关闭。启用前，先准备一个至少 32 字节的随机密钥，将其以无填充 Base64URL 编码写入本机环境配置。示例网关使用 `SHILOH_CHANNEL_EXAMPLE_KEY` 接收同一密钥，并以 `SHILOH_CHANNEL_EXAMPLE_HUB` 指定 Hub 源地址。运行 `node plugins/channel-example/gateway.mjs`，它默认监听本机 4100 端口。
 

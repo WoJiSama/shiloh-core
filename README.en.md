@@ -6,11 +6,11 @@
   </picture>
 </p>
 
-# Shiloh v2
+# Hespera
 
 [简体中文](README.md)
 
-**`shiloh-core`** is a self-hosted AI assistant and QQ chat companion. The same agent kernel handles conversations, memory, reminders, and tool work across the Web Hub, QQ direct and group chats, and paired devices.
+**Hespera** is a self-hosted AI assistant and QQ chat companion. The same agent kernel handles conversations, memory, reminders, and tool work across the Web Hub, QQ direct and group chats, and paired devices.
 
 ## Install a signed release
 
@@ -24,7 +24,7 @@ bash install.sh --prefix "./shiloh-install" --offline-package ./shiloh-release.t
 Review the plan and remove `--dry-run` to proceed. On Windows, run the installer with PowerShell 5.1 or PowerShell 7.
 
 ```powershell
-powershell -File .\install.ps1 --prefix "$env:LOCALAPPDATA\Shiloh" --offline-package .\shiloh-release.tar.gz --public-key .\shiloh-release.pub --npm-cache .\offline-npm-cache
+powershell -File .\install.ps1 --prefix "$env:LOCALAPPDATA\Hespera" --offline-package .\shiloh-release.tar.gz --public-key .\shiloh-release.pub --npm-cache .\offline-npm-cache
 ```
 
 The installer supports HTTPS mirrors, atomic release selection, and rollback. Run `--current` to find the active release, then start it with `node scripts/start-agent.mjs --config <path-to-config-database>`. For a new Hub, run the same command with `--init-standard` first. Keep configuration and data outside the release directories. [Installer options, signatures, and rollback](docs/deployment/install.en.md)
@@ -47,10 +47,13 @@ npm run agent:start
 
 Open the [local console](http://127.0.0.1:8787) to create the administrator account. Standard mode makes device management and setup available without a model, channel, or Redis. Existing v1 configuration with legacy channels runs in compatibility mode and retains its configured Redis leases, queues, and credentials. [Standard mode and recovery](docs/delivery/STANDARD.md) · [Console guide](console/README.md)
 
+The standard host resets model call budgets at 00:00 UTC. The shared pool and each user's personal allowance default to 1,000 calls per day. Set `SHILOH_MODEL_CALL_BUDGET` and `SHILOH_PERSONAL_MODEL_CALL_BUDGET` to adjust them. Shared models use both allowances. Private models use only the personal allowance. The model integration page shows usage, holds, remaining calls, and the next reset.
+
 ## What you can use
 
 - **Web Hub.** Chat from the workspace, keep conversations scoped to their role, and assign one focus device to a session. Use the task center for work, approvals, and automation rules.
-- **Paired devices.** Use approved tools on ServerOps nodes, Windows PCs, desktop companions, and Home Assistant bridges. Watch authorized native CLI sessions and send or stop a turn on supported devices.
+- **Workflows.** The standard host offers workflows and business tasks. Review and reconfirm an approved automation after editing its workflow. For an unconfirmed step, check the device record first. Confirming that it never ran refunds the hold. If the device reported success after reconnecting, stop the run or wait for its deadline before confirming execution and settling the charge. Both decisions release write locks without restarting a stopped or expired run.
+- **Paired devices.** Use approved tools on ServerOps nodes, Windows PCs, desktop companions, and Home Assistant bridges. Hosts with native session support can also show authorized CLI sessions and offer remote turns on eligible devices.
 - **Model integration.** Manage subscription accounts and API routes separately. Local CLI credentials stay on the device. Configure defaults for reasoning, coding, vision, and compression. Idle automation requires fresh quota evidence and explicit approval.
 - **Memory and notifications.** Approve reference notes before they enter the experience library. Proactive alerts and morning summaries are opt-in.
 - **QQ.** Connect through NapCat or OneBot v11. Owner direct messages can use approved tools. Other chats stay in the public trust domain. Group response behavior and optional features are managed per group.
@@ -63,4 +66,4 @@ Native Tauri release builds and real-device verification on Windows, macOS, and 
 
 For TRSS-Yunzai compatibility, see the [legacy migration guide](docs/architecture/legacy-core-migration.md), [plugin commands](docs/commands.md), and [bindings](docs/architecture/agent-bindings.md).
 
-Shiloh originated in Cat-bl's shiloh-plugin. Thanks to the upstream project for the Yunzai plugin structure and initial features. Shiloh is available under the [MIT license](LICENSE).
+Hespera originated in Cat-bl's shiloh-plugin. Thanks to the upstream project for the Yunzai plugin structure and initial features. Hespera is available under the [MIT license](LICENSE).

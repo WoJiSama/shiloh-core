@@ -2,19 +2,50 @@ import { messageFile } from './platformAttachments.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import { providerFailure, type ApiAttempt, type ApiResult, type ApiRoute, type ApiTurn,
-  type AsyncAccountControlPlane } from '../../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
+  AccountRouteError, type AsyncAccountControlPlane } from '../../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
+import { AccountBudgetError } from '../../../packages/core/storage-sql/accounts/infrastructure/accounts.js'
 import type { AccountChannel, KeyFailure } from '../../../packages/core/storage-sql/accounts/infrastructure/accountPool.js'
 import { openPrivateModelPool } from './platformPrivateModels.js'
-import { PrivateModelConnectError, sendPrivateModelChat } from './platformPrivateModelTransport.js'
+import { PrivateModelConnectError, probePrivateModel, sendPrivateModelChat } from './platformPrivateModelTransport.js'
 import { openModelKey } from './standaloneModelCredentials.js'
+import { modelSecretSuffix, readModelChatStream } from './platformModelStream.js'
+import { WEB_CHAT_MAX_MODEL_INPUT_CHARS } from '../../../packages/plugin-sdk/contracts/jarvisWebAttachments.js'
 
 const poolSlots = ['model', 'developmentModel', 'textTriggerModel', 'vision', 'personMemoryExtraction', 'midtermSummary', 'groupMemoryExtraction']
 const singleSlots = ['tools.search', 'semanticMemory.embedding', 'semanticMemory.rerank']
 const imageSlots = ['tools.images.generation', 'tools.images.edit']
 const budgetId = 'platform-model-calls'
 const personalBudgetId = 'platform-personal-model-calls'
+const dayMs = 86_400_000
+export function modelBudgetWindow(at: number) {
+  const startsAt = Math.floor(at / dayMs) * dayMs
+  const day = new Date(startsAt).toISOString().slice(0, 10)
+  return { startsAt, resetsAt: startsAt + dayMs, publicId: budgetId + ':' + day, personalId: personalBudgetId + ':' + day }
+}
 export const ownerChatAlias = 'platform-owner-chat'
 export type PlatformModelMessage = { readonly role: 'system' | 'user' | 'assistant'; readonly content: string }
+class PrivateModelRouteError extends AccountRouteError {}
+export class ModelChatTimeoutError extends AccountRouteError {}
+
+export function modelChatError(error: unknown) {
+  if (error instanceof AccountBudgetError && error.code === 'budget_exhausted') {
+    return { code: 'budget_exhausted', message: 'The daily model call budget is exhausted. Try again after it resets.' }
+  }
+  if (error instanceof AccountRouteError) {
+    if (error.code === 'provider_usage_unknown') return { code: 'turn_unknown', message: 'The model may have processed this turn. Check its status before sending it again.' }
+    if (error instanceof ModelChatTimeoutError) return { code: 'provider_timeout', message: 'The model timed out before completing the request.' }
+    if (error.failure === 'unauthorized') return { code: 'unauthorized', message: 'The model provider rejected its credentials.' }
+    if (error.failure === 'rate_limited') return { code: 'rate_limited', message: 'The model provider is rate limiting requests. Try again shortly.' }
+    if (error instanceof PrivateModelRouteError) return { code: 'private_model_unavailable', message: 'No private model can be reached. Check its credential status and public HTTPS endpoint in Models.' }
+    if (error.code === 'no_route') return { code: 'no_model', message: 'No eligible model is available for this chat.' }
+    return { code: 'provider_rejected', message: 'The model provider rejected the request. Check the endpoint and model configuration.' }
+  }
+}
+
+export function canRetryModelChat(error: unknown) {
+  return error instanceof AccountBudgetError && error.code === 'budget_exhausted' ||
+    error instanceof AccountRouteError && error.code !== 'provider_usage_unknown'
+}
 // Only explicitly provisioned model credentials may be read. Arbitrary process
 // environment variables and CLI secrets are never eligible for account keys.
 const environmentName = /^SHILOH_MODEL_[A-Z0-9_]{1,119}$/u
@@ -173,6 +204,18 @@ async function rejected(response: Response) {
   return { kind, ...(failure ? { failure } : {}) }
 }
 
+async function rejectsStreaming(response: Response) {
+  if (response.status !== 400 && response.status !== 422) return false
+  try {
+    const payload = await boundedJson(response, 32 * 1024)
+    if (!plain(payload)) return false
+    const error = plain(payload.error) ? payload.error : payload
+    if (error.param === 'stream' && (error.code === 'unsupported_parameter' || error.code === 'unknown_parameter')) return true
+    const message = typeof payload.error === 'string' ? payload.error : error.message
+    return typeof message === 'string' && /\bstream(?:ing)?\b\s+(?:(?:parameter|mode)\s+)?(?:is\s+)?(?:not supported|unsupported)\b|\b(?:unsupported|unknown)\s+(?:parameter|option)[\s:]+['"]?stream\b/iu.test(message)
+  } catch { return false }
+}
+
 export async function openPlatformModels(options: {
   db: SqlDatabase
   scope: DataScope
@@ -185,6 +228,7 @@ export async function openPlatformModels(options: {
   instance: string
   signal: AbortSignal
   fetch?: typeof fetch
+  now?: () => number
 }) {
   const { scope, env, accounts, signal } = options
   const publicScope = options.publicScope ?? scope
@@ -195,6 +239,7 @@ export async function openPlatformModels(options: {
   // Only the standalone public pool bootstrap lacks both actor-view options.
   const billPersonally = options.publicScope !== undefined || options.personalEnabled !== undefined
   const send = options.fetch ?? fetch
+  const now = options.now ?? Date.now
   const { bindings, endpoints, secrets } = configuration(options.host, env, options.dataDir, options.instance)
   const byChannel = new Map(bindings.map(binding => [binding.channel.channelId, binding]))
   const byEndpoint = new Map(bindings.map(binding=>[binding.channel.endpointRef,binding]))
@@ -212,7 +257,10 @@ export async function openPlatformModels(options: {
     }
   }
   const rawBudget = env.SHILOH_MODEL_CALL_BUDGET
-  const limit = callLimit(rawBudget)
+  const publicLimit = rawBudget ? callLimit(rawBudget) : (await accounts.budgets.budget(publicScope, budgetId))?.limit ?? callLimit(rawBudget)
+  const rawPersonalBudget = env.SHILOH_PERSONAL_MODEL_CALL_BUDGET
+  const personalLimit = billPersonally ? rawPersonalBudget ? callLimit(rawPersonalBudget) :
+    (await accounts.budgets.budget(scope, personalBudgetId))?.limit ?? callLimit(rawPersonalBudget) : undefined
   const semantic = options.host.semanticMemory
   const allowOwnerEmbedding = plain(semantic) && semantic.enabled === true && semantic.groupOnly === false &&
     bindings.some(binding => binding.channel.endpointRef === 'config:semanticMemory.embedding:0')
@@ -238,19 +286,6 @@ export async function openPlatformModels(options: {
         await accounts.pool.saveKey(publicScope, channel.channelId, 'legacy-v8', credentialRef, Date.now())
       }
     }
-    if (allowOwnerEmbedding || bindings.some(binding => binding.channel.endpointRef.startsWith('config:tools.') ||
-      Object.hasOwn(binding.channel.aliases, ownerChatAlias))) {
-      const existing = await accounts.budgets.budget(publicScope, budgetId)
-      if (!existing || (rawBudget && existing.limit !== limit)) await accounts.budgets.configureBudget(publicScope, budgetId, limit)
-    }
-  }
-  if (billPersonally) {
-    const rawPersonalBudget = env.SHILOH_PERSONAL_MODEL_CALL_BUDGET
-    const personalLimit = callLimit(rawPersonalBudget)
-    const existing = await accounts.budgets.budget(scope, personalBudgetId)
-    if (!existing || (rawPersonalBudget && existing.limit !== personalLimit)) {
-      await accounts.budgets.configureBudget(scope, personalBudgetId, personalLimit)
-    }
   }
   function routeOf(route: ApiRoute) {
     const fixed=byChannel.get(route.channel.channelId)
@@ -272,7 +307,7 @@ export async function openPlatformModels(options: {
     return !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/u.test(value)
   }
   const ownPool = billPersonally ? await openPrivateModelPool({ db: options.db, scope,
-    directory: options.dataDir, instance: options.instance, ownerChatAlias, allowsPublicText }) : undefined
+    directory: options.dataDir, instance: options.instance, ownerChatAlias, allowsPublicText, now }) : undefined
   const allowsText = (value: string) => allowsPublicText(value) && (ownPool?.allowsPrivateText(value) ?? true)
   const publicSecretLength = () => Math.max(0, ...Array.from(secrets, key => key.length))
   Object.defineProperty(allowsPublicText, 'maxSecretLength', { get: publicSecretLength })
@@ -280,20 +315,72 @@ export async function openPlatformModels(options: {
     Math.max(ownPool?.maxSecretLength() ?? 0, publicSecretLength()) })
   const requestSignal = (requested: AbortSignal, timeout: number) => AbortSignal.any([requested, signal, AbortSignal.timeout(timeout)])
   const headers = (key: string) => ({ authorization: 'Bearer ' + key, accept: 'application/json' })
-  const runPublic = <T>(turn: Omit<ApiTurn, 'budgetId'>, attempt: (input: ApiAttempt) => Promise<ApiResult<T>>,
-    eligible: (route: ApiRoute) => boolean) => accounts.runApi(publicScope,
-    { ...turn, budgetId: billPersonally ? personalBudgetId : budgetId }, attempt, eligible,
-    billPersonally ? { billingScope: scope, capacityBudgetId: budgetId, affinityPartition: 'public' } : undefined)
+  async function configureDaily(target: DataScope, id: string, limit: number) {
+    if ((await accounts.budgets.budget(target, id))?.limit !== limit) {
+      await accounts.budgets.configureBudget(target, id, limit)
+    }
+  }
+  async function dailyView(target: DataScope, id: string, limit: number) {
+    const { used, held } = await accounts.budgets.budget(target, id) ?? { used: 0, held: 0 }
+    return { limit, used, held, remaining: Math.max(0, limit - used - held) }
+  }
+  async function dailyBudgets() {
+    const { startsAt, resetsAt, publicId, personalId } = modelBudgetWindow(now())
+    const shared = await dailyView(publicScope, publicId, publicLimit)
+    const personal = personalLimit === undefined ? undefined : await dailyView(scope, personalId, personalLimit)
+    return { startsAt, resetsAt, public: shared, personal,
+      publicRemaining: Math.min(shared.remaining, personal?.remaining ?? shared.remaining) }
+  }
+  function hasPublicRoute(snapshot: Awaited<ReturnType<typeof accounts.pool.snapshot>>, alias: string, prefix: string) {
+    const at = now()
+    return snapshot.channels.some(channel => channel.enabled && channel.track === 'api' && channel.endpointRef.startsWith(prefix) &&
+      Object.hasOwn(channel.aliases, alias) && snapshot.keys.some(key => key.channelId === channel.channelId &&
+        (key.state === 'active' || key.state === 'cooling') && key.cooldownUntil <= at &&
+        routeOf({ channel, key, model: channel.aliases[alias]! }) !== undefined))
+  }
+  const runPublic = async <T>(turn: Omit<ApiTurn, 'budgetId'>, attempt: (input: ApiAttempt) => Promise<ApiResult<T>>,
+    eligible: (route: ApiRoute) => boolean) => {
+    const window = modelBudgetWindow(now())
+    await configureDaily(publicScope, window.publicId, publicLimit)
+    if (personalLimit !== undefined) {
+      await configureDaily(scope, window.personalId, personalLimit)
+      return accounts.runApi(publicScope, { ...turn, budgetId: window.personalId }, attempt, eligible,
+        { billingScope: scope, capacityBudgetId: window.publicId, affinityPartition: 'public' })
+    }
+    return accounts.runApi(publicScope, { ...turn, budgetId: window.publicId }, attempt, eligible)
+  }
   return {
     endpointRefs: [...endpoints.keys()],
     allowsText,
     allowsPublicText,
     hasEndpoint: (ref:string)=>byEndpoint.has(ref),
     permitsKey: (ref:string,credential:string)=>permitted.get(credential)===ref,
+    dailyBudgets,
     async privateChannels() { return personalEnabled ? ownPool?.privateChannels() ?? [] : [] },
-    async changePrivate(body: unknown, authorize: (tx: SqlExecutor) => Promise<void>) {
+    async chatReadiness(snapshot: Awaited<ReturnType<typeof accounts.pool.snapshot>>, budgets: Awaited<ReturnType<typeof dailyBudgets>>) {
+      const routes = personalEnabled ? await ownPool?.privateChannels() ?? [] : []
+      const privateSelected = routes.some(route => route.enabled)
+      const at = now()
+      const hasPrivateChat = (budgets.personal?.remaining ?? 0) > 0 && routes.some(route => route.enabled &&
+        (route.credentialState === 'active' || route.credentialState === 'cooling') && route.cooldownUntil <= at)
+      const hasPublicChat = budgets.publicRemaining > 0 && hasPublicRoute(snapshot, ownerChatAlias, 'config:model:')
+      return { hasPrivateChat, hasPublicChat, privateSelected, chatReady: privateSelected ? hasPrivateChat : hasPublicChat }
+    },
+    async builtInTools() {
+      const [snapshot, budgets] = await Promise.all([accounts.pool.snapshot(publicScope), dailyBudgets()])
+      return budgets.publicRemaining > 0 ? ['tools.search', ...imageSlots].filter(tool => hasPublicRoute(snapshot, tool, 'config:' + tool + ':')) : []
+    },
+    async changePrivate(body: unknown, authorize: (tx: SqlExecutor) => Promise<void>, requested = signal) {
       if (!personalEnabled || !ownPool) throw new Error('forbidden')
-      return ownPool.changePrivate(body, authorize)
+      return ownPool.changePrivate(body, authorize, async (base, key, model) => {
+        try {
+          const response = await probePrivateModel(base, key, requestSignal(requested, 5000))
+          if (!response.ok) return (await rejected(response)).failure ?? 'unavailable'
+          const result = await boundedJson(response)
+          return plain(result) && Array.isArray(result.data) && result.data.some(item => plain(item) && item.id === model)
+            ? undefined : 'unavailable'
+        } catch { return 'unavailable' }
+      })
     },
     async probe(route: ApiRoute, requested: AbortSignal): Promise<KeyFailure | undefined> {
       const selected = routeOf(route)
@@ -379,10 +466,11 @@ export async function openPlatformModels(options: {
         return { kind: 'success', amount: 1, value: { queryEmbedding: values, embeddingModel: route.model } }
       }, route => route.channel.endpointRef === ref && routeOf(route) !== undefined)
     },
-    async chat(text: string, requested: AbortSignal, context: readonly PlatformModelMessage[] = [], affinityId?:string, alias=ownerChatAlias,images:readonly string[]=[]): Promise<string> {
+    async chat(text: string, requested: AbortSignal, context: readonly PlatformModelMessage[] = [], affinityId?: string,
+      alias = ownerChatAlias, images: readonly string[] = [], onDelta?: (delta: string) => void): Promise<string> {
       const privateMatch = await ownPool?.matchesChat(alias)
       const input = text.trim()
-      if (!input || input.length > 32_000 || !allowsText(input) || context.length > 32 ||
+      if (!input || input.length > WEB_CHAT_MAX_MODEL_INPUT_CHARS || !allowsText(input) || context.length > 32 ||
         context.reduce((size, message) => size + message.content.length, 0) > 32_000 ||
         context.some(message => !allowsText(message.content))) throw unavailable()
       const stop = requestSignal(requested, 45_000)
@@ -392,31 +480,65 @@ export async function openPlatformModels(options: {
         sendChat: typeof sendPrivateModelChat): Promise<ApiResult<string>> => {
         if (stop.aborted || !selected || !allowsText(input) || context.some(message => !allowsText(message.content))) return { kind: 'not_billed' }
         const content = images.length ? [{ type: 'text', text: input }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))] : input
-        const body = JSON.stringify({ model: route.model, stream: false, messages: [...context, { role: 'user', content }] })
+        const messages = [...context, { role: 'user', content }]
+        const sendWithMode = (stream: boolean) => sendChat(selected.base, selected.key,
+          JSON.stringify({ model: route.model, stream, messages }), stop, stream)
         let response: Response
-        try { response = await sendChat(selected.base, selected.key, body, stop) } catch (error) {
+        try {
+          response = await sendWithMode(!!onDelta)
+          if (onDelta && !response.ok && await rejectsStreaming(response)) {
+            if (stop.aborted) return { kind: 'not_billed' }
+            response = await sendWithMode(false)
+          }
+        } catch (error) {
           if (error instanceof PrivateModelConnectError) return { kind: 'not_billed' }
           throw error
         }
         if (!response.ok) return rejected(response)
+        if (/^text\/event-stream(?:\s*;|$)/iu.test(response.headers.get('content-type') ?? '')) {
+          const output = await readModelChatStream(response, {
+            allowsText: value => allowsText(value) && !value.includes(selected.key),
+            heldSuffix: value => Math.max(modelSecretSuffix(value, secrets), modelSecretSuffix(value, [selected.key]),
+              ownPool?.heldSecretSuffix(value) ?? 0),
+            publish: delta => {
+              stop.throwIfAborted()
+              commitOutput()
+              onDelta?.(delta)
+            },
+          })
+          return { kind: 'success', amount: 1, value: output }
+        }
         const payload = await boundedJson(response)
         const choice = plain(payload) && Array.isArray(payload.choices) ? payload.choices[0] : undefined
         const message = plain(choice) ? choice.message : undefined
-        const output = plain(message) ? message.content : undefined
+        const output = plain(message) ? message.content : plain(payload) && Array.isArray(payload.content)
+          ? payload.content.flatMap(block => plain(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('')
+          : undefined
         if (typeof output !== 'string' || !output.trim()) return { kind: 'unknown' }
         if (!allowsText(output) || output.includes(selected.key)) return { kind: 'success', amount: 1, value: 'Model output was withheld.' }
         commitOutput()
         return { kind: 'success', amount: 1, value: output.trim() }
       }
-      if (personalEnabled && privateMatch && ownPool) {
-        return accounts.runApi<string>(scope, { ...turn, budgetId: personalBudgetId }, async input =>
-          attempt(input, await ownPool.resolve(input.route), sendPrivateModelChat), undefined,
-        { pool: ownPool, affinityPartition: 'private' })
+      const privateRoute = personalEnabled && privateMatch && ownPool
+      try {
+        if (privateRoute) {
+          const window = modelBudgetWindow(now())
+          await configureDaily(scope, window.personalId, personalLimit!)
+          return await accounts.runApi<string>(scope, { ...turn, budgetId: window.personalId }, async input =>
+            attempt(input, await privateRoute.resolve(input.route), sendPrivateModelChat), undefined,
+          { pool: privateRoute, affinityPartition: 'private' })
+        }
+        return await runPublic<string>(turn, input => attempt(input, routeOf(input.route), (base, key, body, stop, stream) =>
+          send(apiPath(base, 'chat/completions'), { method: 'POST', redirect: 'error', signal: stop,
+            headers: { ...headers(key), ...(stream ? { accept: 'text/event-stream, application/json' } : {}), 'content-type': 'application/json' }, body })),
+        route => route.channel.endpointRef.startsWith('config:model:') && routeOf(route) !== undefined)
+      } catch (error) {
+        if (error instanceof AccountRouteError) {
+          if (stop.aborted && stop.reason?.name === 'TimeoutError') throw new ModelChatTimeoutError(error.code, error.failure)
+          if (privateRoute) throw new PrivateModelRouteError(error.code, error.failure)
+        }
+        throw error
       }
-      return runPublic<string>(turn, input => attempt(input, routeOf(input.route), (base, key, body, stop) =>
-        send(apiPath(base, 'chat/completions'), { method: 'POST', redirect: 'error', signal: stop,
-          headers: { ...headers(key), 'content-type': 'application/json' }, body })),
-      route => route.channel.endpointRef.startsWith('config:model:') && routeOf(route) !== undefined)
     },
   }
 }

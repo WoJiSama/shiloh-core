@@ -1,3 +1,4 @@
+import { automationStatus } from './platformTriggers.js'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
@@ -136,12 +137,12 @@ export function createPlatformButler(hub: PlatformHub, db: SqlDatabase, env = pr
     const rules = (await Promise.all(definitions.map(async definition => {
       const source = ruleSource(definition)
       if (!source) return undefined
-      const selected = await automation.get(definition.graph.id)
+      const selected = await automation.get<{graphHash: string}>(definition.graph.id)
       const lane = definition.graph.lanes?.find(item => item.binding.kind === 'cli')?.binding
       const target = lane?.kind === 'cli' ? lane.target : definition.graph.nodes.find(node => node.target)?.target
       return { id: definition.graph.id, title: definition.graph.title, repositoryId: lane?.kind === 'cli' ? lane.repositoryId ?? '' : '',
         targetRef: '', workspaceId: target?.workspaceId ?? '', version: version(definition.hash, selected?.revision ?? 0, selected?.state),
-        approved: selected?.state !== 'disabled', source }
+        ...automationStatus(selected, definition.hash), source }
     }))).filter(rule => rule !== undefined)
     const ids = new Set(rules.map(rule => rule.id))
     const rows = ids.size ? await db.query<{ run_id: string; workflow_id: string; state_code: string; created_ms: number | string }>(
@@ -239,10 +240,12 @@ export function createPlatformButler(hub: PlatformHub, db: SqlDatabase, env = pr
           owner + ' AND workflow_id=?' + tx.forUpdate, [...keys, ruleId])
         if (locked?.graph_hash !== definition.hash) return conflict()
         const store = platformRecords(tx, scope, 'automation_rules')
-        const previous = await store.get(ruleId, true)
+        const previous = await store.get<{graphHash: string}>(ruleId, true)
         if (data.version !== version(definition.hash, previous?.revision ?? 0, previous?.state)) return conflict()
         const state = data.approve ? 'enabled' : 'disabled'
-        if (state !== previous?.state) await store.put(ruleId, state, { graphHash: definition.hash, changedAt: Date.now() }, previous?.revision)
+        if (state !== previous?.state || (data.approve && automationStatus(previous, definition.hash).needsReapproval)) {
+          await store.put(ruleId, state, { graphHash: definition.hash, changedAt: Date.now() }, previous?.revision)
+        }
       })
       return json(await ruleSnapshot(definitions))
     },

@@ -4,7 +4,7 @@ interface InteractionDiagnostic {kind:InteractionKind;evidenceCount:number;refer
 interface DiagnosticInput {at?:number;groupId?:unknown;userId?:unknown;turnId?:string;interaction?:InteractionDiagnostic;promptLayerReport?:{profile?:string;reason?:string;included?:{name:string;chars:number}[];totalChars?:number;omitted?:string[]};routeApplied?:string[];routeToolChoice?:ToolChoice;turnPlan?:string;modelCalls?:{stage:string;ms:number}[];tools?:{name:string;ok:boolean;ms:number}[]}
 interface Diagnostic {at:number;groupId:string;userId:string;turnId:string;interaction:InteractionDiagnostic|null;profile:string;layerReason:string;layerCount:number;layerTotalChars:number;layerDetail:string;omittedLayers:string[];routeApplied:string[];routeTool:string;turnPlan:string;modelCalls:{stage:string;ms:number}[];tools:{name:string;ok:boolean;ms:number}[];guardStats:ReturnType<ReturnType<typeof createOutputGuardPipeline>["getOutputGuardStats"]>}
 // 回合诊断环形缓冲:把每回合的提示词分层报告、路由命中轨迹、执行计划摘要
-// 保留最近若干条,供 #希洛调试 命令回显。数据源全部来自既有观测产物
+// 保留最近若干条,供 #Hespera调试 命令回显。数据源全部来自既有观测产物
 // (turnPromptComposer 的 report、routeDecision 的 applied、turnPlan 日志、输出守卫统计),
 // 本模块只做留存与格式化,不参与任何主链路决策。
 import type {createOutputGuardPipeline} from "../application/outputGuardPipeline.js"
@@ -62,9 +62,9 @@ function formatTime(at:number) {
 function formatTurnDiagnosticsText({ groupId = "", limit = 3 }: {groupId?:string|number;limit?:number} = {}) {
   const recent = getRecentTurns(groupId).slice(0, Math.max(1, limit))
   if (!recent.length) {
-    return `[希洛调试] 还没有已记录的回合${groupId ? `(群 ${groupId})` : ""}。让我回一轮消息后再看。`
+    return `[Hespera调试] 还没有已记录的回合${groupId ? `(群 ${groupId})` : ""}。让我回一轮消息后再看。`
   }
-  const lines = [`[希洛调试] 最近 ${recent.length} 回合${groupId ? `(群 ${groupId})` : ""}:`]
+  const lines = [`[Hespera调试] 最近 ${recent.length} 回合${groupId ? `(群 ${groupId})` : ""}:`]
   recent.forEach((turn, index) => {
     lines.push(
       `#${index + 1} ${formatTime(turn.at)} 用户=${turn.userId || "?"} ` +

@@ -35,7 +35,7 @@ function prefilterMessage(host:PrefilterHost,e:ConversationEvent,state:Conversat
       const explicitlyAddressesBot = atSelf || quotesSelf || hasBotName
 
       // @ 别人（且没有明确点名 bot）→ 跳过。
-      // QQ 引用别人时常会自动带 @原作者；如果正文已经写了"希洛/触发前缀"，应视为找 bot。
+      // QQ 引用别人时常会自动带 @原作者；如果正文已经写了"Hespera/触发前缀"，应视为找 bot。
       if (smartCfg.skipWhenAddressedOther !== false && Array.isArray(e?.message)) {
         const mentionedOthers = collectMentionTargetIds(e, botId)
         if (mentionedOthers.length > 0) {

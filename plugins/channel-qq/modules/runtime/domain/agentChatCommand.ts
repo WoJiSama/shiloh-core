@@ -15,7 +15,7 @@ export const agentChatCommandCatalog = [
   { id: 'persona', aliases: ['当前人设', '人设列表', '人设详情', '人设绑定列表', '切换人设', '人设重置', '保存人设', '删除人设', '人设重载'], usage: '#当前人设、#人设列表、#人设详情', module: '管理', description: '查看人设与会话绑定' },
   { id: 'rules', aliases: ['违禁词列表', '加违禁词', '删违禁词', '群白名单', '加群', '移除群'], usage: '#违禁词列表、#群白名单', module: '管理', description: '查看当前文字规则与 QQ 绑定' },
   { id: 'mcp', aliases: ['mcp', 'tool'], usage: '#mcp [列表|状态|重载]', module: '管理', description: '查看当前注册的 MCP 工具与状态' },
-  { id: 'operations', aliases: ['观测日志', '希洛调试'], usage: '#观测日志 [失败|查询编号]、#希洛调试', module: '管理', description: '核对近期操作回执与运行状态' },
+  { id: 'operations', aliases: ['观测日志', 'hespera调试', '希洛调试'], usage: '#观测日志 [失败|查询编号]、#Hespera调试', module: '管理', description: '核对近期操作回执与运行状态' },
   { id: 'emoji', aliases: ['表情包导入', '表情包列表', '表情包删除', '表情包打标', '表情包预览', '表情包封禁', '表情包解封', '表情包重载', '表情包统计', '表情包巡检', '表情包清空'], usage: '#表情包导入/列表/预览/删除/封禁/统计', module: '表情包', description: '维护当前角色的表情包库' },
 ] as const
 
@@ -59,7 +59,7 @@ export function formatAgentChatCommands(module?: string, markdown = false) {
   const selected = !module || /^(?:导出|全部|all)$/iu.test(module) ? groups
     : groups.filter(name => name === module || name.includes(module))
   if (!selected.length) return '可用模块：' + groups.join('、')
-  return (markdown ? '# 希洛 QQ 命令\n\n' : '') + selected.map(name =>
+  return (markdown ? '# Hespera QQ 命令\n\n' : '') + selected.map(name =>
     (markdown ? '## ' : '【') + name + (markdown ? '\n' : '】') + '\n' +
     definitions.filter(item => item.module === name).map(item => (markdown ? '- ' : '') + item.usage + '　' + item.description).join('\n'),
   ).join('\n\n')

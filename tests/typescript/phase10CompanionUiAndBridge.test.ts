@@ -112,7 +112,7 @@ test('assistant deltas and tool phases stream on one message and reconcile with 
   const first = await events.next()
   assert.equal(first.event, 'tool_event')
   assert.equal(first.data.toolCallId, tool.toolCallId)
-  assert.deepEqual(first.data.message, { id: 'reply:' + prompt.requestId, role: 'assistant', author: '希洛',
+  assert.deepEqual(first.data.message, { id: 'reply:' + prompt.requestId, role: 'assistant', author: 'Hespera',
     text: '', streaming: true, status: 'streaming', ts: 101,
     toolSteps: [{ toolCallId: 'call-1', toolName: 'pc_process_list', phase: 'start', summary: tool.summary, ts: 101 }] })
 
@@ -178,7 +178,7 @@ test('history keeps active turns by session, bounds tool steps, and preserves de
   assert.equal(snapshot.messages[1].toolSteps.length, 16)
   assert.equal(snapshot.messages[1].toolSteps[0].toolCallId, 'call-2')
 
-  api.server.handleCompanionHistory({ ...history, sessionId: 'desktop-temp', ts: 121, personaId: 'default', personaName: '希洛' })
+  api.server.handleCompanionHistory({ ...history, sessionId: 'desktop-temp', ts: 121, personaId: 'default', personaName: 'Hespera' })
   api.server.handleClientReply({ type: 'client_reply', requestId, personaName: persona.personaName,
     reply: '本机磁盘正常。', status: 'completed', ts: 122 })
   snapshot = await api.state()
@@ -203,7 +203,7 @@ test('Hub mood, persona, bubbles and history reach authenticated SSE subscribers
   const initial = (await sse.next()).data
   assert.equal(initial.activeSessionId, 'default')
   assert.equal(initial.personaId, 'default')
-  assert.deepEqual(initial.mood, { mood: 'idle', activity: 'idle', personaId: 'default', personaName: '希洛', ts: 100 })
+  assert.deepEqual(initial.mood, { mood: 'idle', activity: 'idle', personaId: 'default', personaName: 'Hespera', ts: 100 })
   const sessions = [{ id: 'default', title: '主会话', updatedAt: 100 }, { id: 'desktop-1', title: '桌面', updatedAt: 90 }]
   api.server.handleCompanionState({
     type: 'companion_state', ...persona, activeSessionId: 'default', mood: 'happy', devices: [], pendingApprovals: [], recentTasks: [],

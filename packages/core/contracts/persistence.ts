@@ -8,6 +8,18 @@ export interface TableSpec {
   /** tenant_id, owner_user_id are prepended to every key. */
   readonly key: readonly string[]
   readonly indexes?: readonly (readonly string[])[]
+  readonly uniqueIndexes?: readonly {
+    readonly columns: readonly string[]
+    readonly whereIn?: { readonly column: string; readonly values: readonly string[] }
+  }[]
+  /** Both sides of every relationship share the tenant and owner partition. */
+  readonly foreignKeys?: readonly {
+    readonly columns: readonly string[]
+    readonly table: string
+    readonly references: readonly string[]
+  }[]
+  readonly immutableColumns?: readonly string[]
+  readonly appendOnly?: boolean
 }
 
 export type SqlValue = string | number | bigint | Uint8Array | null

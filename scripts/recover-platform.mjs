@@ -45,6 +45,35 @@ function decode(value, field) {
   return encode(value, field)
 }
 function fields(table) { return Object.entries({ ...scopeColumns, ...table.fields }) }
+function scopedKey(table, columns) {
+  const fieldsByName = Object.keys({ ...scopeColumns, ...table.fields })
+  const positions = ['tenant_id', 'owner_user_id', ...columns].map(column => fieldsByName.indexOf(column))
+  assert(positions.every(position => position >= 0), 'Invalid recovery schema reference')
+  return row => JSON.stringify(positions.map(position => {
+    const value = row[position]
+    return table.fields[fieldsByName[position]] === 'int' ? int(value) : value
+  }))
+}
+
+function validateReferences(data, tables) {
+  const byName = new Map(tables.map((table, index) => [table.name, { table, rows: data[index].rows }]))
+  const targets = new Map()
+  for (const [index, table] of tables.entries()) {
+    for (const foreign of table.foreignKeys ?? []) {
+      const parent = byName.get(foreign.table)
+      assert(parent, 'Invalid recovery schema reference')
+      const targetId = JSON.stringify([foreign.table, ...foreign.references])
+      let targetKeys = targets.get(targetId)
+      if (!targetKeys) {
+        targetKeys = new Set(parent.rows.map(scopedKey(parent.table, foreign.references)))
+        targets.set(targetId, targetKeys)
+      }
+      const childKey = scopedKey(table, foreign.columns)
+      assert(data[index].rows.every(row => targetKeys.has(childKey(row))), 'Invalid recovery foreign key: ' + table.name)
+    }
+  }
+}
+
 async function pull(tx, tables) {
   const result = []
   const known = await platformTableNames(tx)
@@ -56,6 +85,7 @@ async function pull(tx, tables) {
       ' ORDER BY ' + ['tenant_id', 'owner_user_id', ...table.key].join(', '))
     result.push({ name: table.name, rows: rows.map(row => columns.map(([name, field]) => encode(row[name], field))) })
   }
+  validateReferences(result, tables)
   return result
 }
 function readArchive(file, tables, schema, versions) {
@@ -75,16 +105,16 @@ function readArchive(file, tables, schema, versions) {
     const item = data[index]
     assert(item?.name === table.name && Array.isArray(item.rows), 'Invalid recovery table')
     const keys = new Set()
-    const keyNames = ['tenant_id', 'owner_user_id', ...table.key]
-    const keyPositions = keyNames.map(name => columnTypes.findIndex(([field]) => field === name))
+    const keyOf = scopedKey(table, table.key)
     for (const row of item.rows) {
       assert(Array.isArray(row) && row.length === columnTypes.length, 'Invalid recovery row')
       row.forEach((value, index) => decode(value, columnTypes[index][1]))
-      const key = JSON.stringify(keyPositions.map(position => row[position]))
+      const key = keyOf(row)
       assert(!keys.has(key), 'Recovery archive contains duplicate primary keys')
       keys.add(key)
     }
   }
+  validateReferences(data, tables)
   return data
 }
 async function restoreRows(db, data, tables, operationId) {

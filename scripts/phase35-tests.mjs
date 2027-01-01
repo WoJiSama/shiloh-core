@@ -5,7 +5,7 @@ const workspace = process.argv[2] === 'workspace'
 const files = []
 for (const dir of ['tests', 'tests/typescript']) {
   for (const name of (await readdir(dir)).sort()) {
-    if (/^p35[A-Z]\w*\.test\.(js|ts)$/u.test(name) && (!workspace || name.startsWith('p35Workspace'))) {
+    if (/^(?:p35[A-Z]|businessTask)\w*\.test\.(js|ts)$/u.test(name) && (!workspace || name.startsWith('p35Workspace'))) {
       files.push('--file', dir + '/' + name)
     }
   }

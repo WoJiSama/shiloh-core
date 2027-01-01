@@ -196,7 +196,6 @@
   "tests/standaloneAgentVideoAnalysisConfig.test.js": ["posix"],
   "tests/standaloneAgentVideoSearchConfig.test.js": ["posix"],
   "tests/standaloneAgentVideoSearchStartup.test.js": ["posix"],
-  "tests/standaloneAgentVoiceConfig.test.js": ["posix"],
   "tests/standaloneAgentXiaohongshuRelayCli.test.js": ["posix", "redis"],
   "tests/standaloneAgentYoutubeRelayCli.test.js": ["posix", "redis"],
   "tests/standaloneConversationMemoryConfig.test.js": ["posix"],

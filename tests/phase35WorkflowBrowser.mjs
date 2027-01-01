@@ -168,7 +168,8 @@ try {
   await page.reload({ waitUntil:'domcontentloaded' })
   await page.waitForSelector(test('workbench-workflow-draft'), { visible:true })
   assert.equal(await page.$$('.desktop-sidebar .shell-navigation > section').then(elements => elements.length), 3)
-  assert.equal(await page.$eval('.sidebar-footer .build-info', el => el.textContent.trim()), 'v3.5.0')
+  const revision = execFileSync('git', ['rev-parse','--short','HEAD'], { encoding: 'utf8', windowsHide: true }).trim()
+  assert.equal(await page.$eval('.sidebar-footer .build-info', el => el.textContent.trim()), revision)
   assert.equal(await page.$$eval('.desktop-sidebar a', anchors => anchors.some(a => /#\/(?:manage\/|shiloh(?:\?|$)|bot\/)/u.test(a.getAttribute('href') ?? ''))), false)
   const taskBranch = '.desktop-sidebar .branch-toggle[aria-expanded="true"]'
   await click(taskBranch)
@@ -187,7 +188,10 @@ try {
   for (const [option, expected] of [[0,'review'],[2,'fast'],[1,'auto']]) {
     await click(permission)
     assert.equal(await page.$$('.permission-row').then(items=>items.length), 3)
-    const result = await response('/api/platform/policy', () => click('.permission-row:nth-of-type(' + (option + 1) + ')'))
+    const result = await response('/api/platform/policy', async () => {
+      await click('.permission-row:nth-of-type(' + (option + 1) + ')')
+      if (expected === 'fast') await click(test('confirm-dialog-confirm'))
+    })
     assert.equal(result.mode, expected)
     await page.waitForSelector(permission + '[data-mode="' + expected + '"]')
   }
@@ -280,8 +284,11 @@ try {
   const clicks = (async()=>{
     await page.bringToFront()
     await page.click(workflow('decision-approve'))
+    await click(test('confirm-dialog-confirm'))
     await peer.bringToFront()
     await peer.click(workflow('decision-approve'))
+    const confirmation = await peer.waitForSelector(test('confirm-dialog-confirm'), {visible:true})
+    await confirmation.click()
   })()
   const [decisions] = await Promise.all([Promise.all(answers), clicks])
   const decisionStatuses = decisions.map(result => result.status())

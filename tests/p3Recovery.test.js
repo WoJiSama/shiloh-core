@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -13,6 +14,23 @@ const backend = await legacyBackend(backendDirectory)
 const options = { backendDirectory, env: {} }
 const scoped = ['tenant', 'owner', 'owner']
 
+function insertFixture(db, tableName, values) {
+  const table = backend.migrations.platformMigrations.flatMap(version => version.tables).find(spec => spec.name === tableName)
+  assert(table)
+  const names = Object.keys(table.fields)
+  assert(Object.keys(values).every(name => names.includes(name)))
+  const columns = ['tenant_id', 'owner_user_id', 'actor_user_id', ...names]
+  return db.execute('INSERT INTO ' + tableName + ' (' + columns.join(',') + ') VALUES (' + columns.map(() => '?').join(',') + ')',
+    [...scoped, ...names.map(name => values[name] ?? (table.fields[name] === 'int' ? 0 : ''))])
+}
+
+const taskHistory = [
+  ['platform_task_workflow_revisions', { task_id: 'business-task', revision_no: 1, graph_json: '{"id":"graph"}', graph_hash: 'fixture-digest', created_ms: 10 }],
+  ['platform_task_run_events', { run_id: 'business-run', seq: 1, event_kind: 'queued', payload_json: '{}', created_ms: 10 }],
+  ['platform_task_run_events', { run_id: 'business-run', seq: 2, event_kind: 'started', payload_json: '{"state":"RUNNING"}', created_ms: 11 }],
+  ['platform_task_audit_logs', { audit_id: 'audit', task_id: 'business-task', action_kind: 'submitted', payload_json: '{}', created_ms: 10 }],
+]
+
 test('platform logical archive restores frozen authority, workflow and unknown accounting', async t => {
   const root = mkdtempSync(path.join(process.cwd(), '.p3-recovery-test-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -24,6 +42,16 @@ test('platform logical archive restores frozen authority, workflow and unknown a
     await backend.migrations.migratePlatform(db, 'apply')
     await db.execute('INSERT INTO platform_users VALUES (?,?,?,?,?,?,?)', [...scoped, 'owner', 'owner', 1, 1])
     await db.execute('INSERT INTO identity_bindings VALUES (?,?,?,?,?,?,?)', [...scoped, 'external', 'owner', 'channel', 0])
+    await insertFixture(db, 'platform_roles', { role_id: 'custom', role_name: 'Archive custom role', permissions_json: '["tasks.read.own"]', revision_no: 4 })
+    await insertFixture(db, 'platform_user_roles', { user_id: 'owner', role_id: 'custom' })
+    await insertFixture(db, 'platform_external_clients', { client_id: 'client', client_name: 'Archive client',
+      secret_hash: 'synthetic-hash', default_submitter_user_id: 'owner', permissions_json: '["tasks.submit"]', baseline_ids_json: '[]', revision_no: 2 })
+    await insertFixture(db, 'platform_tasks', { task_id: 'business-task', submitter_user_id: 'owner', idempotency_key: 'submitted',
+      source_kind: 'external', source_client_id: 'client', title: 'Original', status_code: 'RUNNING', workflow_revision: 1,
+      workflow_graph_json: '{"id":"graph"}', version_no: 5 })
+    await insertFixture(db, 'platform_task_runs', { run_id: 'business-run', task_id: 'business-task', attempt: 1,
+      status_code: 'RUNNING', version_no: 3, last_event_seq: 2, claimed_by: 'active-worker', timeout_ms: 5000 })
+    for (const [table, values] of taskHistory) await insertFixture(db, table, values)
     await db.execute('INSERT INTO channel_nodes VALUES (?,?,?,?,?,?,?)', [...scoped, 'node', '{}', 1, 0])
     for (const status of [-2, -1, 0, 42]) {
       await db.execute('INSERT INTO platform_notices VALUES (?,?,?,?,?,?,?,?)',
@@ -44,18 +72,20 @@ test('platform logical archive restores frozen authority, workflow and unknown a
   } finally { await db.close() }
   const before = readFileSync(source)
   const report = await runPlatformRecovery(['backup', '--offline', '--snapshot', snapshot, '--file', source], options)
-  assert.equal(report.schemaVersion, 34)
+  assert.equal(report.schemaVersion, 35)
   assert.deepEqual(readFileSync(source), before)
   const verified = await runPlatformRecovery(['verify', '--snapshot', snapshot], options)
   assert.equal(verified.rows, report.rows)
   const restored = await runPlatformRecovery(['restore', '--offline', '--snapshot', snapshot, '--file', target], options)
   assert.equal(restored.frozen.p3_memory_commitments, 1)
   assert.equal(restored.frozen.platform_notices, 2)
+  assert.equal(restored.frozen.platform_external_clients, 1)
+  assert.equal(restored.frozen.platform_task_runs, 1)
   assert.ok(!JSON.stringify(restored).includes('synthetic confidential title'))
   await assert.rejects(runPlatformRecovery(['restore', '--offline', '--snapshot', snapshot, '--file', target], options), /already exists/u)
   const local = new DatabaseSync(target)
   try {
-    assert.equal(verifyPlatformState(local), 34)
+    assert.equal(verifyPlatformState(local), 35)
     assert.deepEqual(local.prepare('SELECT delivered_ms FROM platform_notices ORDER BY delivered_ms').all()
       .map(row => row.delivered_ms), [-1, -1, -1, 42])
     assert.equal(local.prepare('SELECT state_code FROM account_reservations').get().state_code, 'UNKNOWN')
@@ -67,12 +97,62 @@ test('platform logical archive restores frozen authority, workflow and unknown a
     assert.equal(local.prepare('SELECT revision_no FROM workflow_revisions').get().revision_no, 1)
     assert.deepEqual(JSON.parse(local.prepare('SELECT run_json FROM workflow_runs').get().run_json),
       { status: 'STOPPED', steps: [{ state: 'UNKNOWN' }, { state: 'STOPPED' }] })
-    assert.equal(freezePlatformState(local).p3_memory_commitments, 0)
+    const client = local.prepare('SELECT disabled_ms,revision_no,secret_hash FROM platform_external_clients').get()
+    assert(client.disabled_ms > 0)
+    assert.equal(client.revision_no, 3)
+    assert.equal(client.secret_hash, 'synthetic-hash')
+    const task = local.prepare('SELECT title,status_code,version_no,workflow_revision FROM platform_tasks').get()
+    assert.deepEqual({ ...task }, { title: 'Original', status_code: 'RUNNING', version_no: 5, workflow_revision: 1 })
+    const run = local.prepare('SELECT status_code,claimed_by,timeout_ms,cancel_requested,last_event_seq,version_no FROM platform_task_runs').get()
+    assert.deepEqual({ ...run }, {
+      status_code: 'RUNNING', claimed_by: '', timeout_ms: 0, cancel_requested: 1, last_event_seq: 2, version_no: 4,
+    })
+    assert.deepEqual(local.prepare('SELECT role_id FROM platform_roles').all().map(row => row.role_id), ['custom'])
+    assert.deepEqual(local.prepare('SELECT user_id,role_id FROM platform_user_roles').all().map(row => ({ ...row })),
+      [{ user_id: 'owner', role_id: 'custom' }])
+    const original = new DatabaseSync(source, { readOnly: true })
+    try {
+      for (const table of ['platform_task_workflow_revisions', 'platform_task_run_events', 'platform_task_audit_logs']) {
+        const sql = 'SELECT * FROM ' + table
+        assert.deepEqual(local.prepare(sql).all(), original.prepare(sql).all())
+      }
+    } finally { original.close() }
+    const refrozen = freezePlatformState(local)
+    assert.equal(refrozen.p3_memory_commitments, 0)
+    assert.equal(refrozen.platform_external_clients, 0)
+    assert.equal(refrozen.platform_task_runs, 0)
   } finally { local.close() }
   const tampered = JSON.parse(readFileSync(snapshot, 'utf8'))
+  const previous = structuredClone(tampered)
+  const previousTables = backend.migrations.platformMigrations.filter(version => version.version < 35)
+    .flatMap(version => version.tables).length
+  previous.payload.schemaVersion = 34
+  previous.payload.data.length = previousTables
+  previous.checksum = createHash('sha256').update(JSON.stringify(previous.payload)).digest('hex')
+  const previousSnapshot = path.join(root, 'previous.json')
+  const previousTarget = path.join(root, 'previous.sqlite')
+  writeFileSync(previousSnapshot, JSON.stringify(previous))
+  assert.equal((await runPlatformRecovery(['verify', '--snapshot', previousSnapshot], options)).schemaVersion, 35)
+  await runPlatformRecovery(['restore', '--offline', '--snapshot', previousSnapshot, '--file', previousTarget], options)
+  const upgraded = new DatabaseSync(previousTarget, { readOnly: true })
+  try {
+    assert.equal(verifyPlatformState(upgraded), 35)
+    assert.equal(upgraded.prepare('SELECT COUNT(*) AS count FROM platform_roles').get().count, 0)
+    assert.equal(upgraded.prepare('SELECT COUNT(*) AS count FROM platform_tasks').get().count, 0)
+  } finally { upgraded.close() }
+
   tampered.payload.data[0].rows.pop()
   writeFileSync(snapshot, JSON.stringify(tampered))
   await assert.rejects(runPlatformRecovery(['verify', '--snapshot', snapshot], options), /checksum/u)
+  // A valid digest cannot make a reference in another owner's partition valid.
+  tampered.payload.data[0].rows.push(['tenant', 'another-owner', 'owner', 'owner', 'owner', '1', '1'])
+  tampered.checksum = createHash('sha256').update(JSON.stringify(tampered.payload)).digest('hex')
+  writeFileSync(snapshot, JSON.stringify(tampered))
+  const invalidTarget = path.join(root, 'invalid-target.sqlite')
+  await assert.rejects(runPlatformRecovery(['verify', '--snapshot', snapshot], options), /Invalid recovery foreign key/u)
+  await assert.rejects(runPlatformRecovery(['restore', '--offline', '--snapshot', snapshot, '--file', invalidTarget], options),
+    /Invalid recovery foreign key/u)
+  assert.equal(existsSync(invalidTarget), false)
 })
 
 test('synchronous recovery distinguishes old staging databases and rejects invalid ledger', () => {

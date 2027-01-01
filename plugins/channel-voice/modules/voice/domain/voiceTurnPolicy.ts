@@ -1,6 +1,6 @@
 import type { VoiceAudioFrame } from '../../../../../packages/plugin-sdk/contracts/voiceSession.js'
 
-export const DEFAULT_WAKE_WORDS = Object.freeze(['希洛', '贾维斯', 'jarvis', 'hey jarvis'])
+export const DEFAULT_WAKE_WORDS = Object.freeze(['Hespera', '贾维斯', 'jarvis', 'hey jarvis'])
 
 const leadingSeparators = /^[\s\p{P}]+/u
 const wakeWordSeparators = /^[\s,，、.。!！?？:：;；"'“”‘’」』】）)]+/u

@@ -2,7 +2,7 @@ import type { KernelTurnClassification, KernelTurnInput, KernelTurnIntent, Kerne
 import { NATURAL_CONVERSATION_TONE } from '../../conversation/domain/personaTonePolicy.js'
 import { MOOD_TAG_PROMPT_HINT } from '../../persona/domain/moodTagParser.js'
 
-const vocativePrefix = /^(?:(?:@[^\s,，:：]+|希洛|shiloh)[,，:：\s]+)+/iu
+const vocativePrefix = /^(?:(?:@[^\s,，:：]+|(?:Hespera|希洛)|shiloh)[,，:：\s]+)+/iu
 const requestPrefix = /^(?:(?:请问|请(?:你)?|麻烦(?:你)?|能不能|可不可以|可以|能(?=帮|替|给|陪|和|跟))\s*|(?:please|(?:can|could|would) you)\s+)+/iu
 const helpPrefix = /^(?:帮我|帮忙|替我|给我|help me\b)\s*/iu
 const politeDirective = /^(?:请(?!问)|麻烦|please\b)/iu

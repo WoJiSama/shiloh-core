@@ -15,6 +15,8 @@ export { WorkflowDeviceError }
 
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/u
 const hash = /^[a-f0-9]{64}$/u
+const receiptStatus = (result: WorkflowCompletion) =>
+  result.status === 'success' ? 'succeeded' : result.status === 'failure' ? 'failed' : 'unknown'
 
 function id(value: unknown): value is string {
   return typeof value === 'string' && identifier.test(value)
@@ -90,6 +92,7 @@ export function createPlatformDevices(options: {
   scope: DataScope
   env: NodeJS.ProcessEnv
   signal: AbortSignal
+  wakeOwner?: (userId: string) => Promise<void>
   allowsText: (text: string) => boolean
   allowInsecureHttp?: boolean | (() => boolean)
   trustedProxyHost?: () => string | undefined
@@ -152,6 +155,11 @@ export function createPlatformDevices(options: {
 
   const trustedProxyIp = options.env.SHILOH_TRUSTED_PROXY_IP?.trim() || undefined
   const bridge = createWorkflowDeviceBridge({ ...options, devices: configured, rootScope: scope, enabled, privateDesktop, canExecute,
+    onConnected(deviceId) {
+      const userId = owners.get(deviceId)
+      if (userId && privateDesktop(deviceId) && bridge.petDevices().includes(deviceId))
+        void options.wakeOwner?.(userId).catch(() => undefined)
+    },
     allowInsecureHttp: options.allowInsecureHttp ?? (() => options.env.SHILOH_ALLOW_INSECURE_HTTP === '1'),
     ...(options.trustedProxyHost ? { trustedProxyHost: options.trustedProxyHost } : {}),
     ...(trustedProxyIp ? { trustedProxyIp } : {}),
@@ -171,7 +179,20 @@ export function createPlatformDevices(options: {
         }, { mode: 'read' })
       },
       async complete(claim, result, subject) { await options.complete(claim, result, subject) },
+      async releaseBriefing(claim, deviceId, leaseGeneration, subject) {
+        await store.releaseWorkflowBriefing({ ...subject, executionId: claim.leaseId, deviceId, leaseGeneration,
+          phase: claim.phase ?? 'run', now: Date.now() })
+      },
       receiptScope,
+      async briefingUnreleased(input, subject) {
+        return db.transaction(async tx => {
+          const bound = await receiptScope(input, tx)
+          if (bound?.ownerUserId !== subject.ownerUserId || bound.actorUserId !== subject.actorUserId) return false
+          const intent = await store.getDispatchIntent({ ...subject, executionId: input.executionId }, tx)
+          return intent !== null && intent.state !== 'ready' && !!intent.payload && typeof intent.payload === 'object' &&
+            'workflowBriefing' in intent.payload && intent.payload.workflowBriefing === 'pending'
+        }, { mode: 'read' })
+      },
       async sessionPrefixes(input, subject) {
         const run = await store.getExecution({ ...subject, executionId: input.executionId })
         if (!run || run.deviceId !== input.deviceId || run.leaseGeneration !== input.leaseGeneration) return []
@@ -182,14 +203,24 @@ export function createPlatformDevices(options: {
         return prefixes
       },
       async hasReceipt(input, subject, results) {
-        const evidence = results.map(result => createHash('sha256').update(JSON.stringify(result)).digest('hex'))
+        const evidence = new Map(results.map(result =>
+          [createHash('sha256').update(JSON.stringify(result)).digest('hex'), receiptStatus(result)] as const))
         const receipts = await store.listReceipts({ ...subject, executionId: input.executionId })
         return receipts.some(item => item.source === 'device' && item.deviceId === input.deviceId &&
-          item.leaseGeneration === input.leaseGeneration && item.status === input.status && evidence.includes(item.evidenceSha256))
+          item.leaseGeneration === input.leaseGeneration && evidence.get(item.evidenceSha256) === item.status)
+      },
+      archiveReceipt(input, subject, result) {
+        if (!canExecute(input.deviceId, subject)) throw new WorkflowDeviceError('forbidden')
+        return store.archiveWorkflowReceipt({ ...subject, deviceId: input.deviceId, executionId: input.executionId,
+          leaseGeneration: input.leaseGeneration, status: receiptStatus(result), hasPlan: input.workflowPlan !== undefined,
+          planRejected: result.output?.errors?.[0] === 'workflow_plan_rejected',
+          evidenceSha256: createHash('sha256').update(JSON.stringify(result)).digest('hex'), now: Date.now() })
       },
     },
   })
   bridge.onPet(async (deviceId, action) => {
+    const owner = owners.get(deviceId)
+    if (owner && privateDesktop(deviceId) && !petHandlers.has(owner)) await options.wakeOwner?.(owner)
     const handler = privateDesktop(deviceId) ? petHandlers.get(owners.get(deviceId)!) : undefined
     if (!handler) throw new WorkflowDeviceError('forbidden')
     return handler(deviceId, action)
@@ -262,10 +293,14 @@ export function createPlatformDevices(options: {
       sendPet: (deviceId: string, frame: PetState) => transferAllowed(deviceId) && bridge.sendPet(deviceId, frame),
       onPet(handler: PetHandler) {
         if (inScope() && (!actor || hasCapability(actor, 'personal.devices'))) {
-          petHandlers.set(subject.ownerUserId, (deviceId, action) => {
+          const scoped: PetHandler = (deviceId, action) => {
             if (!transferAllowed(deviceId)) throw new WorkflowDeviceError('forbidden')
             return handler(deviceId, action)
-          })
+          }
+          petHandlers.set(subject.ownerUserId, scoped)
+          actor?.signal.addEventListener('abort', () => {
+            if (petHandlers.get(subject.ownerUserId) === scoped) petHandlers.delete(subject.ownerUserId)
+          }, {once:true})
         }
       },
       nodesList() {

@@ -96,7 +96,7 @@ export function createPlatformTransfers(options: Options) {
     relayAllowed: (_object, _transfer, source, target) => available(source) && available(target),
   })
   const rates = new Map<string, { until: number; count: number }>()
-  let busy = 0
+  let busy = 0, activeRequests = 0
   let stopped = false
   let nextSweep = 0
   let sweepTask: Promise<void> | undefined
@@ -513,7 +513,9 @@ export function createPlatformTransfers(options: Options) {
   signal.addEventListener('abort', close, { once: true })
   if (signal.aborted) close()
   return {
+    active: () => activeRequests > 0,
     async handle(input: Transport) {
+      activeRequests++
       try { await run(input) }
       catch (error) {
         if (!input.req.complete) input.req.resume()
@@ -524,7 +526,7 @@ export function createPlatformTransfers(options: Options) {
         if (!status || !codes[status]) throw new AgentConsoleError('unavailable')
         input.res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
         input.res.end(JSON.stringify({ error: codes[status] }))
-      }
+      } finally { activeRequests-- }
     },
     async revoke(deviceId: string) {
       const row = await records.get(clipboardAutoId(deviceId))

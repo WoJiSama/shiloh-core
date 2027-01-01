@@ -63,6 +63,52 @@ interface Attempts { count: number; firstAt: number; lockedUntil: number }
 const cookieName = 'shiloh_console_sid', maxStoreBytes = 1024 * 1024
 const windowMs = 15 * 60_000, lockMs = 10 * 60_000, maxFails = 5
 const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0]): never => { throw new AgentConsoleError(code) }
+// Reserve capacity before recording a login attempt. Waiting for a password
+// worker must not increment failure counters, or starve logout requests.
+export class PasswordQueue {
+  private running = 0
+  private closed = false
+  private readonly waiting = new Set<(grant: boolean) => void>()
+  private readonly release = () => {
+    const next = this.waiting.values().next().value
+    if (next) next(true)
+    else this.running--
+  }
+  async enter(signal: AbortSignal) {
+    if (this.closed || signal.aborted || this.waiting.size >= 32) return fail('unavailable')
+    if (this.running < maxFails) this.running++
+    else await new Promise<void>((resolve, reject) => {
+      const cancel = () => finish(false)
+      const finish = (grant: boolean) => {
+        if (!this.waiting.delete(finish)) return
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        if (grant) resolve()
+        else reject(new AgentConsoleError('unavailable'))
+      }
+      this.waiting.add(finish)
+      signal.addEventListener('abort', cancel, { once: true })
+      const timer = setTimeout(cancel, 3000)
+    })
+    return this.release
+  }
+  close() {
+    this.closed = true
+    for (const finish of this.waiting) finish(false)
+  }
+}
+
+export function reserveAttempt(attempts: Map<string, Attempts>, key: string, at: number) {
+  if (attempts.has(key) || attempts.size < 1024) return
+  let oldest: string | undefined
+  for (const [candidate, state] of attempts) {
+    if (state.lockedUntil > at) continue
+    if (at - state.firstAt >= windowMs) { attempts.delete(candidate); return }
+    oldest ??= candidate
+  }
+  if (oldest === undefined) return fail('unauthorized')
+  attempts.delete(oldest)
+}
 const missing = (error: unknown) => !!error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const sameInode = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino
@@ -157,7 +203,8 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
     const authorize = policy?.authorize.bind(policy)
     let closed = false, compromised = false, generation = 0, store: User[] = [], snapshot: Snapshot | undefined
     const issued = new Map<string, Issued>(), sessions = new Map<string, Issued>(), attempts = new Map<string, Attempts>()
-    let globalAttempts: Attempts = { count: 0, firstAt: 0, lockedUntil: 0 }, passwordsPending = 0
+    let globalAttempts: Attempts = { count: 0, firstAt: 0, lockedUntil: 0 }
+    const passwords = new PasswordQueue()
     const now = () => { const value = options.now?.() ?? Date.now(); if (!Number.isSafeInteger(value) || value < 0) return fail('unavailable'); return value }
     const sql=options.directoryStore
     const revoke = (record:Issued) => {
@@ -379,19 +426,30 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       if (result.lockedUntil <= at && at - result.firstAt >= windowMs) return { count: 0, firstAt: at, lockedUntil: 0 }
       return result
     }
-    const attempt = (name: string) => {
-      const at = now(), key = digest(sql?name.toLowerCase():name), local = rateState(attempts.get(key), at)
+    const attempt = (name: string, kind: 'account' | 'unknown' | 'register' | 'setup' = 'account') => {
+      const hash = digest(sql ? name.toLowerCase() : name)
+      // Unknown names and registration requests can create at most 64 entries each.
+      const key = !sql || kind === 'account' ? hash :
+        kind === 'setup' ? 'setup' : kind + ':' + (parseInt(hash.slice(0, 2), 16) % 64)
+      const at = now(), local = rateState(attempts.get(key), at)
       globalAttempts = rateState(globalAttempts, at)
-      if (local.lockedUntil > at || (!sql && globalAttempts.lockedUntil > at) || passwordsPending >= maxFails) return fail('unauthorized')
+      if (local.lockedUntil > at || (!sql && globalAttempts.lockedUntil > at)) return fail('unauthorized')
+      // Directory credentials are bounded by provisioned accounts. Never deny a new
+      // real account because other names have filled the legacy file-store limit.
+      if (!sql) reserveAttempt(attempts, key, at)
+      else if (attempts.size >= 1024 && !attempts.has(key)) {
+        for (const [candidate, state] of attempts) {
+          if (state.lockedUntil <= at && at - state.firstAt >= windowMs) attempts.delete(candidate)
+        }
+      }
       for (const state of [local, globalAttempts]) { state.count++; if (state.count >= maxFails) state.lockedUntil = at + lockMs }
-      if (attempts.size >= 1024 && !attempts.has(key)) attempts.delete(attempts.keys().next().value!)
       attempts.set(key, local); return () => { attempts.delete(key); globalAttempts = { count: 0, firstAt: now(), lockedUntil: 0 } }
     }
     const hash = async (value: string, salt: string, guard: AgentConsoleGuard, expected: number) => {
-      if (passwordsPending >= maxFails) return fail('unauthorized')
-      passwordsPending++
-      try { const result = await hashPassword(value, salt); check(guard); if (generation !== expected) return fail('conflict'); return result }
-      finally { passwordsPending-- }
+      const result = await hashPassword(value, salt)
+      check(guard)
+      if (generation !== expected) return fail('conflict')
+      return result
     }
     const result: StandaloneAgentConsoleAuth = {
       identity:principal=>publicCurrent(principal)?issued.get(principal.id)?.identity:undefined,
@@ -443,6 +501,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
         }
       },
       async run(action, input, supplied, context) {
+        let release: (() => void) | undefined
         try {
           check(context)
           if (!(sql && action==='register') && !['setup', 'login', 'logout', 'password'].includes(action)) return fail('invalid_request')
@@ -456,9 +515,12 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
             if (context.principal?.via === 'token' && tokenWorks(value.token) && publicCurrent(context.principal)) issued.delete(context.principal.id)
             return { cookie: setCookie('', 0) }
           }
+          release = await passwords.enter(context.signal)
+          check(context)
+          if (generation !== expected) return fail('conflict')
           if (action==='register' && sql) {
             if (typeof body.code!=='string' || !/^[A-Za-z0-9_-]{43}$/u.test(body.code)) return fail('forbidden')
-            const name=username(body.username), success=attempt(name), salt=randomBytes(16).toString('hex')
+            const name=username(body.username), success=attempt(name,'register'), salt=randomBytes(16).toString('hex')
             const hashed=await hash(password(body.password),salt,context,expected)
             const user={username:name,salt,hash:hashed,createdAt:new Date(now()).toISOString()}
             const identity=await sql.register(user,()=>check(context),body.code)
@@ -468,7 +530,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
             if (sql ? await sql.hasUsers() : store.length) return fail('conflict')
             const setupAllowed = () => containerSetup ? options.setupTicket?.matches(value.setupTicket) === true : allowSetup || tokenWorks(value.token)
             if (!setupAllowed()) return fail('forbidden')
-            const name = username(body.username), secret = password(body.password), success = attempt(name), salt = randomBytes(16).toString('hex')
+            const name = username(body.username), secret = password(body.password), success = attempt(name,'setup'), salt = randomBytes(16).toString('hex')
             const hashed = await hash(secret, salt, context, expected)
             check(context)
             if (store.length || !setupAllowed()) return fail('conflict')
@@ -483,9 +545,10 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
             check(context); success(); return issueSession(name)
           }
           if (action === 'login') {
-            const name = username(body.username), secret = password(body.password, 1), success = attempt(name)
+            const name = username(body.username), secret = password(body.password, 1)
             const found=await sql?.credential(name)
             const user = found?.credential ?? store.find(item => item.username === name)
+            const success = attempt(name, user ? 'account' : 'unknown')
             const hashed = await hash(secret, user?.salt ?? '00000000000000000000000000000000', context, expected)
             if (!user || !secureEqual(hashed, user.hash)) return fail('unauthorized')
             const identity=found && await sql!.identity(found.userId,found.revision)
@@ -508,8 +571,9 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
           } else write(store.map(item => item.username === user.username ? { ...item, salt, hash: hashed, updatedAt: new Date(now()).toISOString() } : item), context)
           success(); return { username: user.username, cookie: setCookie('', 0) }
         } catch (error) { if (error instanceof AgentConsoleError) throw error; return fail('unavailable') }
+        finally { release?.() }
       },
-      async close() { unsubscribe?.(); closed = true; options.setupTicket?.consume(); revokeAll() },
+      async close() { unsubscribe?.(); closed = true; passwords.close(); options.setupTicket?.consume(); revokeAll() },
     }
     return Object.freeze(result)
   } catch (error) { if (error instanceof AgentConsoleError) throw error; return fail('unavailable') }

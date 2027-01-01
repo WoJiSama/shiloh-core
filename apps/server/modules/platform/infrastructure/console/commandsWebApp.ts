@@ -529,7 +529,7 @@ function renderEditor() {
     if (!state.emojiItems.length) {
       const empty = document.createElement("div")
       empty.className = "empty"
-      empty.textContent = "还没有表情包（群里发图会自动收藏，或等希洛自己攒）"
+      empty.textContent = "还没有表情包（群里发图会自动收藏，或等Hespera自己攒）"
       grid.appendChild(empty)
     }
     for (const item of state.emojiItems) {

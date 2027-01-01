@@ -1,4 +1,4 @@
-# Shiloh Core 统一 SQL 存储 v1
+# Hespera Core 统一 SQL 存储 v1
 
 Phase 1 以 `UnifiedStoragePort` 固定工作记忆、长期记忆和承诺账本的语义。SQLite 是首个实现。离线导入和兼容桥通过同一个接口写入，Phase 2 按角色绑定逐步接入现有运行时。[路线图](../roadmap/jarvis-evolution-roadmap.md) · [存储契约](../../src/contracts/unifiedStorage.ts)
 

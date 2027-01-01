@@ -9,7 +9,7 @@ import { safePath, verifyRelease } from './release.mjs'
 const maxArchive = 128 * 1024 * 1024
 const maxContents = 512 * 1024 * 1024
 const versionPattern = /^[a-f0-9]{64}-[a-f0-9-]{36}$/u
-const help = `Shiloh installer (Node.js 24+)
+const help = `Hespera installer (Node.js 24+)
   --prefix PATH (--offline-package FILE | --mirror HTTPS_URL --version RELEASE)
       --public-key PEM [--checksum FILE] [--signature FILE]
       [--npm-cache PATH | --npm-registry HTTPS_URL | --artifact-only] [--dry-run]

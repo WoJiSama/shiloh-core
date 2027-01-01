@@ -1,3 +1,4 @@
+import { expiredMerge } from '../../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import type { ExecutionMode, WorkflowRun } from '../../../packages/core/contracts/workflows.js'
 import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
@@ -42,14 +43,14 @@ export function childViews(run:WorkflowRun) {
 
 // The engine holds the owner scope lock. These projections and the execution ledger
 // commit with the run, so reconnecting clients never see a half-dispatched tree.
-export async function persistRun(tx:SqlExecutor,scope:DataScope,run:WorkflowRun,initial:boolean) {
+export async function persistRun(tx:SqlExecutor,scope:DataScope,run:WorkflowRun,initial:boolean,now=Date.now()) {
   async function project(table:RecordTable,id:string,state:string,value:unknown) {
     const records=platformRecords(tx,scope,table)
     const old=await records.get(id)
     if(old?.state===state && JSON.stringify(old.value)===JSON.stringify(value)) return
-    return records.put(id,state,value,old?.revision)
+    return records.put(id,state,value,old?.revision,now)
   }
-  if(initial && run.plan) await platformRecords(tx,scope,'workflow_plans').put(run.id,'sealed',run.plan)
+  if(initial && run.plan) await platformRecords(tx,scope,'workflow_plans').put(run.id,'sealed',run.plan,0,now)
   const pending=run.steps.filter(s=>s.state==='WAITING_APPROVAL')
   const snapshot={runId:run.id,workflowId:run.workflowId,steps:run.steps.length,used:run.budgetUsed,
     pending:pending.map(s=>s.id),stateHash:hashWorkflowValue(run)}
@@ -61,7 +62,7 @@ export async function persistRun(tx:SqlExecutor,scope:DataScope,run:WorkflowRun,
       await project('coordinator_questions',step.id,step.waitReason==='question'?'waiting':'answered',
         {runId:run.id,childId:step.childId,questions:step.questions})
     if(step.childId && step.mergeState)
-      await project('coordinator_merges',step.id,step.mergeState,{runId:run.id,childId:step.childId,heads:step.mergeHeads,attempt:step.mergeAttempt})
+      await project('coordinator_merges',step.id,step.mergeState,{runId:run.id,childId:step.childId,heads:step.mergeHeads,attempt:step.mergeAttempt,leaseUntilMs:step.mergeLeaseUntilMs})
     if(step.childId && step.leaseId)
       await project('coordinator_reservations',step.id,step.state,{runId:run.id,childId:step.childId,leaseId:step.leaseId})
     if(step.state==='SUCCEEDED' && step.verdict)
@@ -74,7 +75,8 @@ export async function platformInbox(db:SqlDatabase,scope:DataScope,online:number
   const runs=(await db.query<{run_json:string}>("SELECT run_json FROM workflow_runs WHERE tenant_id=? AND owner_user_id=? "+
     "AND state_code IN ('RUNNING','PAUSED') ORDER BY created_ms DESC LIMIT 500",[scope.tenantId,scope.ownerUserId]))
     .map(row=>JSON.parse(row.run_json) as WorkflowRun)
-  const pending=runs.flatMap(run=>run.steps.filter(step=>step.state==='WAITING_APPROVAL' && !step.mergeApproved).map(step=>({
+  const now=Date.now()
+  const pending=runs.filter(run=>!run.pauseReason && run.deadlineMs>now).flatMap(run=>run.steps.filter(step=>step.state==='WAITING_APPROVAL' && (!step.mergeApproved || expiredMerge(step,now))).map(step=>({
     runId:run.id,stepId:step.id,title:run.graph.title,reason:step.waitReason,revision:step.decisionRevision??0,
   })))
   const sessions=runs.flatMap(run=>run.steps.flatMap(step=>{
@@ -82,7 +84,7 @@ export async function platformInbox(db:SqlDatabase,scope:DataScope,online:number
     const node=run.graph.nodes.find(n=>n.id===step.nodeId)!
     const lane=run.plan?.bindings[step.childLaneId??node.laneId!]
     const target=lane?.kind==='cli'?lane.target:node.target
-    return target?[{id:step.id,runId:run.id,nodeId:step.childId??node.id,deviceId:target.deviceId,tool:target.tool,workspaceId:target.workspaceId,profileId:step.childLaneId??node.laneId??node.id,sessionId:step.id,provider:target.tool}]:[]
+    return target?[{id:step.id,runId:run.id,nodeId:step.childId??node.id,deviceId:target.deviceId,tool:target.tool,workspaceId:target.workspaceId,profileId:step.childLaneId??node.laneId??node.id,sessionId:step.id,provider:target.tool,remoteTurn:false,remoteWatch:false,remoteInterrupt:false,remoteIde:false}]:[]
   }))
   const active=runs.filter(run=>run.status==='RUNNING').length
   const revision=parseInt(hashWorkflowValue([pending,sessions,online,active]).slice(0,12),16)

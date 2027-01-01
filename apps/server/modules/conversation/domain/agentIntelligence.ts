@@ -202,7 +202,7 @@ export function inspectAgentRequestComplexity(messages:HistoryMessage[] = [], co
     signals.push("reference_resolution")
   }
 
-  const simpleGreeting = userText.length <= 24 && /^(?:希洛[，, ]*)?(?:在吗|早|早上好|中午好|晚上好|晚安|你好|嗨|哈哈|笑死|草|哦|嗯|行|好)[呀啊嘛呢~～！!。.]?$/.test(userText)
+  const simpleGreeting = userText.length <= 24 && /^(?:(?:Hespera|希洛)[，, ]*)?(?:在吗|早|早上好|中午好|晚上好|晚安|你好|嗨|哈哈|笑死|草|哦|嗯|行|好)[呀啊嘛呢~～！!。.]?$/.test(userText)
   const threshold = Math.max(2, Number(config.complexScoreThreshold) || 3)
   return { complex: !simpleGreeting && score >= threshold, score, signals, speakerCount }
 }

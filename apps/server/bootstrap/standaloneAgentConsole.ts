@@ -14,7 +14,8 @@ import { serveFrontend } from '../modules/platform/infrastructure/console/fronte
 import { agentBindingToken, agentConversationKey, conversationAddressKey, decodeAgentConversationKey } from '../../../packages/plugin-sdk/modules/runtime/domain/agentBindings.js'
 import { createSynchronousGuard } from '../modules/runtime/domain/synchronousGuard.js'
 
-const statuses = { unauthorized: 401, forbidden: 403, invalid_request: 400, conflict: 409, unavailable: 503,
+const statuses = { validation_error: 422, idempotency_key_conflict: 409, invalid_state_transition: 409,
+  workflow_frozen_conflict: 409, task_not_found: 404, user_has_tasks: 409, user_is_submitter: 409, user_has_unresolved_work: 409, unauthorized: 401, forbidden: 403, invalid_request: 400, conflict: 409, unavailable: 503,
   not_found: 404, method_not_allowed: 405, body_too_large: 413, request_failed: 500, commit_outcome_unknown: 503, configuration_recovery_required: 503, candidate_stale: 409 } as const
 function publicError(req:http.IncomingMessage,code:keyof typeof statuses) {
   if (req.headers['x-shiloh-messages']!=='1') return {error:code}
@@ -29,6 +30,15 @@ const sseEventName = /^[a-zA-Z0-9_.:-]{1,64}$/u
 const maximumBody = 20 * 1024 * 1024
 const maximumRequestBody = 60 * 1024 * 1024
 const fail = (code: ConstructorParameters<typeof AgentConsoleError>[0]): never => { throw new AgentConsoleError(code) }
+export const standardReadinessPath = '/api/internal/readiness'
+
+function directLoopback(req: http.IncomingMessage): boolean {
+  const loopback = (address?: string) => address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
+  return loopback(req.socket.localAddress) && loopback(req.socket.remoteAddress) &&
+    /^(?:127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/u.test(req.headers.host ?? '') &&
+    !['origin', 'forwarded', 'via'].some(name => Object.hasOwn(req.headers, name)) &&
+    !Object.keys(req.headers).some(name => name.startsWith('x-forwarded-'))
+}
 
 function plain(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== 'object' || types.isProxy(input) || Array.isArray(input) ||
@@ -121,6 +131,18 @@ function jsonBody(bytes: Buffer, contentType: string): Record<string, AgentConso
   catch { return fail('invalid_request') }
 }
 
+function taskBody(bytes: Buffer, contentType: string) {
+  try {
+    const body = jsonBody(bytes, contentType)
+    // Reject submitted credentials before persistence, including nested attachment metadata.
+    if (bodySecrets(body).length) return fail('validation_error')
+    return body
+  } catch (error) {
+    if (error instanceof AgentConsoleError) return fail('validation_error')
+    throw error
+  }
+}
+
 function compile(service: AgentConsoleService) {
   if (!/^[a-z][a-z0-9.-]{0,127}$/u.test(service.operation) || !methods.has(service.method) ||
       !['global', 'conversation'].includes(service.scope) || !/^\/(?:api|shiloh|img)\//u.test(service.path) ||
@@ -146,6 +168,9 @@ function compile(service: AgentConsoleService) {
 /** HTTP only: services own durable state, current authorization, config CAS and native dispatch. */
 export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   frontendDir: string; host?: string; port?: number
+  standardReadiness?: boolean
+  externalTasks?: (secret: string, request: AgentConsoleRequest, guard: AgentConsoleGuard) =>
+    Promise<{ kind: 'json'; value: AgentConsoleJson; status: number }>
   channelInbound?: (nodeId: string, headers: http.IncomingHttpHeaders, raw: Buffer, signal: AbortSignal) => Promise<void>
   workflowGithub?: (request: http.IncomingMessage, raw: Buffer, workflowId: string) => Promise<void>
   workflowQuota?: (raw:Buffer, signature:string|undefined)=>Promise<void>
@@ -222,6 +247,12 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     if (!req.url?.startsWith('/') || req.url.startsWith('//') || req.url.length > 16_384) return fail('invalid_request')
     const url = new URL(req.url, 'http://console.invalid')
     if (url.hash || /%(?:2f|5c|00)/iu.test(url.pathname) || url.pathname.includes('\\')) return fail('invalid_request')
+    if (options.standardReadiness && url.pathname === standardReadinessPath) {
+      if (req.url !== standardReadinessPath || !directLoopback(req)) return fail('not_found')
+      if (req.method !== 'GET') return fail('method_not_allowed')
+      const ready = authorityCurrent()
+      return send(res, ready ? 200 : 503, JSON.stringify({ ready, pid: process.pid, hostMode: 'standard' }), 'application/json; charset=utf-8', false)
+    }
     const setupTicket = req.headers['x-shiloh-setup-ticket']
     if (setupTicket !== undefined && (typeof setupTicket !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(setupTicket) ||
         req.method !== 'POST' || req.url !== '/api/auth/setup')) return fail('invalid_request')
@@ -299,7 +330,10 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
           if (!authorityCurrent() || options.execution && !options.execution.isCurrent()) return fail('conflict')
           await options.channelInbound(inbound, req.headers, raw, signal)
           return json(res, { accepted: true })
-        } catch { return fail('forbidden') } finally { raw.fill(0) }
+        } catch (error) {
+          if (error instanceof AgentConsoleError && (error.code === 'unavailable' || error.code === 'commit_outcome_unknown')) return fail(error.code)
+          return fail('forbidden')
+        } finally { raw.fill(0) }
       }
       const source = /^\/channel\/v1\/([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})\/action$/u.exec(url.pathname)?.[1]
       if (!options.channelActions || !source || req.url !== url.pathname || req.method !== 'POST') return fail('not_found')
@@ -354,11 +388,38 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
         return json(res, value, 200, undefined, guard)
       } finally { bytes.fill(0) }
     }
+    const business = /^\/api\/(?:tasks(?:\/|$)|external\/tasks(?:\/|$)|platform\/(?:roles|external-clients)$)/u.test(url.pathname)
     const query: Record<string, string> = Object.create(null)
     for (const [key, value] of url.searchParams) {
-      if (Object.hasOwn(query, key) || key.length > 128 || value.length > 8192) return fail('invalid_request')
+      if (Object.hasOwn(query, key) || key.length > 128 || value.length > 8192) return fail(business ? 'validation_error' : 'invalid_request')
       query[key] = value
     }
+    const idempotency = req.headersDistinct['idempotency-key']
+    if (business && idempotency && idempotency.length !== 1) return fail('validation_error')
+    const key = business && idempotency?.[0] ? { idempotencyKey: idempotency[0] } : {}
+    if (url.pathname === '/api/external/tasks' || url.pathname.startsWith('/api/external/tasks/')) {
+      if (!options.externalTasks) return fail('not_found')
+      const bearer = /^Bearer ([a-zA-Z0-9_.-]{1,256})$/iu.exec(req.headers.authorization ?? '')
+      if (!bearer || req.headersDistinct.authorization?.length !== 1 || req.headers.cookie !== undefined ||
+          req.headers['x-console-token'] !== undefined || req.headers['x-shiloh-session'] !== undefined ||
+          Object.keys(query).some(name => /^(token|api[_-]?key|authorization|access[_-]?token)$/iu.test(name))) return fail('unauthorized')
+      if (req.method !== 'GET' && req.method !== 'POST') return fail('method_not_allowed')
+      const execution = options.execution
+      const signal = AbortSignal.any([controller.signal, lifetime.signal, options.authority.signal, ...(execution ? [execution.signal] : [])])
+      const guard = currentGuard(signal, () => authorityCurrent() && (!execution || execution.isCurrent()))
+      guard.ensureCurrent()
+      const input = await readBody(req, 2 * 1024 * 1024)
+      if (req.method === 'GET' && input.length) return fail('validation_error')
+      const body = taskBody(input, req.headers['content-type'] ?? '')
+      const credentials = { token: bearer[1]!, cookie: '' }
+      if (exposesCredential(JSON.stringify(body), credentials) || exposesCredential(idempotency?.[0] ?? '', credentials)) return fail('validation_error')
+      const result = await options.externalTasks(bearer[1]!, {
+        method: req.method, pathname: url.pathname, params: {}, query, body, ...key,
+      }, guard)
+      return json(res, result.value, result.status, credentials, guard, bodySecrets(body))
+    }
+    if (business && req.headers.authorization !== undefined) return fail('unauthorized')
+    if (business && Object.hasOwn(query, 'token')) return fail('validation_error')
     if ((url.pathname === '/api/task-center/watch' || url.pathname.startsWith('/api/workflows') ||
         url.pathname.startsWith('/api/platform/')) && Object.hasOwn(query,'token')) return fail('invalid_request')
     const headerToken = req.headers['x-console-token']
@@ -507,11 +568,16 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
     const params: Record<string, string> = Object.create(null)
     selected.segments.forEach((segment, index) => { if (segment.param) params[segment.param] = token(segments[index], 256) })
     let body: Record<string, AgentConsoleJson> = Object.create(null) as Record<string, AgentConsoleJson>, bytes: Buffer | undefined
+    if (business && service.method === 'GET' && (req.headers['transfer-encoding'] ||
+        Number(req.headers['content-length'] ?? 0) > 0)) return fail('validation_error')
     if (service.method !== 'GET') {
       const input = await readBody(req, service.maxBodyBytes ?? 2 * 1024 * 1024)
       if (service.body === 'bytes') bytes = input
       else {
-        try { body = jsonBody(input, req.headers['content-type'] ?? '') }
+        try {
+          body = (business ? taskBody : jsonBody)(input, req.headers['content-type'] ?? '')
+          if (business && (exposesCredential(JSON.stringify(body), credentials) || exposesCredential(idempotency?.[0] ?? '', credentials))) return fail('validation_error')
+        }
         finally { if (service.operation === 'nodes.action') input.fill(0) }
       }
     }
@@ -525,14 +591,14 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       const live = options.bindings.resolve(scope.target)
       if (!live || agentConversationKey(live) !== scopeKey || agentBindingToken(live) !== expectedToken) return fail('conflict')
       binding = bindingCopy(live)
-    } else if ([...selectors].some(key => Object.hasOwn(query, key) || Object.hasOwn(body, key))) return fail('invalid_request')
+    } else if ([...selectors].some(key => Object.hasOwn(query, key) || Object.hasOwn(body, key))) return fail(business ? 'validation_error' : 'invalid_request')
     for (const key of selectors) { delete query[key]; delete body[key] }
     await authorize(service.operation, binding)
     const context: AgentConsoleContext = Object.freeze({ principal, ...(binding ? { binding } : {}), ...boundGuard(binding),
       ...(options.auth.identity?.(principal) || service.operation === 'tasks.watch' ? {reauthorize: () => authorize(service.operation,binding)} : {}) })
     context.ensureCurrent()
     if (!service.handle) return send(res, 503, JSON.stringify(publicError(req,'unavailable')), 'application/json; charset=utf-8', false)
-    const request: AgentConsoleRequest = Object.freeze({ method: req.method as AgentConsoleMethod, pathname: url.pathname,
+    const request: AgentConsoleRequest = Object.freeze({ ...key, method: req.method as AgentConsoleMethod, pathname: url.pathname,
       params: Object.freeze(params), query: Object.freeze(query), body: Object.freeze(body), ...(bytes ? { bytes: Uint8Array.from(bytes), contentType: req.headers['content-type'] ?? '' } : {}) })
     const checkResponse = (serialized: string) => {
       if (Buffer.byteLength(serialized) > maximumBody || exposesCredential(serialized, credentials, undefined, bodySecrets(body)) || !options.allowsResponse(serialized, 'application/json')) fail('request_failed')
@@ -548,7 +614,8 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
       }
       // A successful self-change revokes the initiating session after the SQL commit.
       // Only an empty acknowledgement may outlive it. Keep the host/request guard.
-      if (service.operation==='platform.users.change' && identity && body.userId===identity.userId &&
+      if ((service.operation==='platform.users.change' && identity && body.userId===identity.userId ||
+          service.operation==='platform.roles.change') &&
           revoked?.aborted && result.kind==='json' && result.value && typeof result.value==='object' &&
           'ok' in result.value && result.value.ok===true) {
         return json(res,{ok:true},200,credentials,guard)

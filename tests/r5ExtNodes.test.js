@@ -208,7 +208,7 @@ test('real standard Hub requires authenticated owner and secure origin for devic
   initializeStandardHost(file)
   const config=readStandaloneAgentConfig(file,{})
   config.console={...config.console,port:0}
-  const host=await openStandardHost(config,{signal:new AbortController().signal,onLost(){}})
+  const host=await openStandardHost(config, { hostMode: 'compat', signal:new AbortController().signal,onLost(){}})
   t.after(async()=>{await host.close();fs.rmSync(root,{recursive:true,force:true,maxRetries:6})})
   const url='http://127.0.0.1:'+host.address.port
   const get=options=>fetch(url+'/api/device-nodes',options)

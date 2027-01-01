@@ -113,7 +113,7 @@ export class SerializedSqliteTransactionRunner extends Database {
     if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true, mode: 0o700 })
     this.handle = new DatabaseSync(filename)
     try {
-      this.handle.exec('PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=' + busyTimeoutMs +
+      this.handle.exec('PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA recursive_triggers=ON; PRAGMA busy_timeout=' + busyTimeoutMs +
         '; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL')
       if (filename !== ':memory:' && this.handle.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') {
         throw new Error('SQLite WAL unavailable')
@@ -145,10 +145,17 @@ export class SerializedSqliteTransactionRunner extends Database {
       release: bad => {
         this.completed++
         this.broken = bad
+        // SQLITE_CONSTRAINT_ROLLBACK can end the transaction itself. Never
+        // reuse a handle with an open transaction or an unreadable database.
+        if (bad) {
+          try {
+            if (this.handle.isTransaction === false && this.handle.prepare('PRAGMA schema_version').get()) this.broken = false
+          } catch { /* keep failed handles quarantined */ }
+        }
         // Resolving a saturated FIFO exclusively via microtasks drains the
         // entire backlog before timers and sockets run. Hand off only after
         // commit/rollback. Keep the queued permit in place while yielding.
-        if (this.depth > 0 && !bad) setImmediate(next)
+        if (this.depth > 0 && !this.broken) setImmediate(next)
         else next()
       },
     }
@@ -208,9 +215,24 @@ class PostgresDatabase extends Database {
   async close() { if (!this.closed) { this.closed = true; await this.pool.end() } }
 }
 
+// mysql2/promise returns a new facade for each checkout, but .connection
+// identifies the physical pooled session, even when thread IDs get recycled.
+export class MysqlSessions {
+  private readonly initialized = new WeakMap<object, number>()
+  async prepare(client: { connection: object; query(sql: string): Promise<unknown> }) {
+    const born = this.initialized.get(client.connection)
+    if (born !== undefined) return born
+    const now = Date.now()
+    await client.query("SET time_zone = '+00:00', innodb_lock_wait_timeout = 10, foreign_key_checks = 1")
+    await client.query('SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin')
+    this.initialized.set(client.connection, now)
+    return now
+  }
+}
+
 class MysqlDatabase extends Database {
   private readonly pool
-  private readonly born = new Map<number, number>()
+  private readonly sessions = new MysqlSessions()
   constructor(url: string, private readonly settings: PoolSettings) {
     super('mysql')
     const endpoint = new URL(url)
@@ -231,12 +253,9 @@ class MysqlDatabase extends Database {
         reject(new Error('SQL pool timeout'))
       }, this.settings.connectMs)
     })]).finally(() => clearTimeout(timer))
-    const id = client.threadId!
-    if (!this.born.has(id)) this.born.set(id, Date.now())
-    try {
-      await client.query("SET time_zone = '+00:00', innodb_lock_wait_timeout = 10")
-      await client.query('SET NAMES utf8mb4 COLLATE utf8mb4_0900_bin')
-    } catch (error) { client.destroy(); this.born.delete(id); throw error }
+    let born: number
+    try { born = await this.sessions.prepare(client) }
+    catch (error) { client.destroy(); throw error }
     return {
       run: async (sql, values) => {
         const query = { sql, timeout: 30000 }
@@ -246,9 +265,8 @@ class MysqlDatabase extends Database {
         return Array.isArray(data) ? { rows: data, changes: 0 } : { rows: [], changes: data.affectedRows }
       },
       release: bad => {
-        if (bad || Date.now() - this.born.get(id)! >= this.settings.lifetimeSeconds * 1000) {
+        if (bad || Date.now() - born >= this.settings.lifetimeSeconds * 1000) {
           client.destroy()
-          this.born.delete(id)
         } else client.release()
       },
     }
@@ -290,18 +308,29 @@ export async function openDatabase(filename: string, url?: string, settings = po
     if (!local) throw new Error('Missing SQLite file')
     return new SerializedSqliteTransactionRunner(local)
   }
-  const db = /^postgres(?:ql)?:\/\//.test(url) ? new PostgresDatabase(url, settings)
-    : /^mysql:\/\//.test(url) ? new MysqlDatabase(url, settings) : undefined
-  if (!db) throw new Error('Unsupported database URL')
+  const postgres = /^postgres(?:ql)?:\/\//.test(url)
+  if (!postgres && !/^mysql:\/\//.test(url)) throw new Error('Unsupported database URL')
+  let opened: Database | undefined
   try {
+    const db = postgres ? new PostgresDatabase(url, settings) : new MysqlDatabase(url, settings)
+    opened = db
     await db.exclusive(async tx => {
       if (db.dialect === 'mysql') return checkMysql(tx)
       if (Number((await tx.one('SHOW server_version_num'))?.server_version_num) < 160000 ||
         (await tx.one('SHOW server_encoding'))?.server_encoding !== 'UTF8') throw new Error('PostgreSQL 16+ UTF8 required')
     })
     return db
-  } catch {
-    await db.close()
-    throw new Error('Remote SQL startup failed. Check version, availability, Unicode and database permissions.')
+  } catch (error) {
+    await opened?.close().catch(() => undefined)
+    // Driver exceptions can contain the full DSN. Retain only known diagnostics.
+    const codes = new Set(['ECONNREFUSED','ETIMEDOUT','ENOTFOUND','ECONNRESET','EAI_AGAIN','ENOENT','EACCES',
+      'ERR_INVALID_URL','ER_ACCESS_DENIED_ERROR','ER_BAD_DB_ERROR','ER_DBACCESS_DENIED_ERROR',
+      '28P01','28000','3D000','42501','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE','SELF_SIGNED_CERT_IN_CHAIN'])
+    const raw = (error as { code?: string } | null)?.code
+    const message = error instanceof Error ? error.message : ''
+    const code = raw && codes.has(raw) ? raw : message.startsWith('MySQL requires a database') ? 'MYSQL_CONFIG'
+      : /^(MySQL 8\.4|PostgreSQL 16)/.test(message) ? 'SQL_VERSION_OR_ENCODING'
+      : /^MySQL (requires|Unicode|transactional)/.test(message) ? 'MYSQL_SCHEMA_OR_ENCODING' : 'SQL_UNAVAILABLE'
+    throw new Error('Remote SQL startup failed (' + code + '). Check version, availability, Unicode and database permissions.', { cause: { code } })
   }
 }

@@ -29,13 +29,26 @@ test('Dockerfile has source and digest-verified release paths and an unprivilege
   const result=spawnSync(process.execPath,['--check','scripts/container-hub.mjs'])
   assert.equal(result.status,0)
 })
+test('container and agent entries select the same standard launcher before the compatibility runtime',()=>{
+  for (const entry of ['scripts/container-hub.mjs','scripts/start-agent.mjs']) {
+    const source=read(entry)
+    assert.match(source,/if \(await useStandardStartup\([\s\S]*?await startStandard\([\s\S]*?else\s*\{[\s\S]*?standaloneAgent\.js/u)
+  }
+  assert.match(read('scripts/start-standard.mjs'),/openStandardHost\(config,\s*\{hostMode:'standard'/u)
+})
 test('native workflow protects signing and checks generated wire and locked Rust dependencies across all targets',()=>{
   const workflow=YAML.parse(read('.github/workflows/desktop-release.yml'))
   const jobs=workflow.jobs
   assert.deepEqual(jobs.builds.strategy.matrix.include.map(row=>row.platform).sort(),
     ['linux-x86_64','macos-aarch64','macos-x86_64','windows-x86_64'])
   const cmds=jobs.builds.steps.map(row=>row.run).join('\n')
-  for(const text of ['cargo generate-lockfile','cargo test --locked','cargo build --release --locked','generate-device-protocol.mjs --check','tauri build'])
+  const resolver = jobs['resolve-cargo-lock']
+  assert.equal(jobs.builds.needs,'resolve-cargo-lock')
+  assert.ok(resolver.steps.some(step=>step.run?.includes('cargo generate-lockfile')))
+  for (const job of [jobs.builds,jobs['signed-release'],jobs['build-mac']]) {
+    assert.ok(job.steps.some(step=>step.uses?.startsWith('actions/download-artifact@') && step.with.name==='desktop-cargo-lock'))
+  }
+  for(const text of ['cargo test --locked','cargo build --release --locked','generate-device-protocol.mjs --check','tauri build'])
     assert.ok(cmds.includes(text))
   assert.ok(jobs['signed-release'].if.includes('github.ref_protected'))
   assert.ok(workflow.on.pull_request.paths.includes('packages/console/src/shared-ui/**'))

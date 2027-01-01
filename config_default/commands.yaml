@@ -71,7 +71,7 @@ domains:
         desc: 全局表达学习管理（无参数看帮助）
         perm: master
         src: "domains/memory/commandsApp.js globalStyleLearningCommand"
-      - usage: ".希洛反馈 <内容>"
+      - usage: ".Hespera反馈 <内容>"
         desc: 对机器人说话风格提意见
         perm: all
         src: "domains/memory/commandsApp.js recordPersonaFeedback"

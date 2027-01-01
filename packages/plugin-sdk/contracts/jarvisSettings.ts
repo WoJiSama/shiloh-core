@@ -44,7 +44,7 @@ export interface JarvisPushChannelSettings {
 }
 
 export interface JarvisPersonaBindingSettings {
-  /** Default persona ID for Web / Owner direct chats (e.g. 'default' -> 希洛). */
+  /** Default persona ID for Web / Owner direct chats (e.g. 'default' -> Hespera). */
   readonly defaultPersonaId: string
   /** Explicit persona bindings per paired deviceId (`deviceId -> personaId`). */
   readonly devicePersonas: Readonly<Record<string, string>>

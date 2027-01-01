@@ -134,9 +134,10 @@ export type WorkflowStep = {
   questions?: string[]
   consulted?: boolean
   mergeApproved?: boolean
-  mergeState?: 'pending'|'reviewing'|'conflict'|'integrated'
+  mergeState?: 'pending'|'reviewing'|'expired'|'conflict'|'integrated'
   mergeHeads?: {task:string;child:string}
   mergeAttempt?: number
+  mergeLeaseUntilMs?: number
   decisionRevision?: number
   state: WorkflowStepState
   inputIds: string[]
@@ -149,6 +150,9 @@ export type WorkflowStep = {
   resolution?: 'replaced'
   phase?: 'plan' | 'execute'
   completionHash?: string
+  /** Console projection only. Reconciliation always rechecks the durable receipt. */
+  lateSuccess?: true
+  lateFailure?: true
 }
 
 export type WorkflowRun = {
@@ -195,7 +199,7 @@ export type WorkflowCompletion = {
   dispatch?: readonly {laneId:string;goal:string}[]
 }
 
-export type WorkflowDecision = { action: 'approve' | 'retry' | 'add_round' | 'stop' | 'mark_not_executed' | 'answer'; stepId?: string;answer?:string }
+export type WorkflowDecision = { action: 'approve' | 'retry' | 'add_round' | 'stop' | 'mark_not_executed' | 'settle_late_success' | 'settle_executed_failure' | 'answer'; stepId?: string;answer?:string }
 export type WorkflowGrant = { hash: string; expectedGeneration: number; expiresMs: number }
 export type WorkflowTrigger = {
   requestId: string; taskBook?: WorkflowTaskBook

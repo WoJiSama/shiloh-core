@@ -1,8 +1,8 @@
-# Shiloh Hub architecture
+# Hespera Hub architecture
 
 [简体中文](phase2.md) · [Home](../../README.en.md)
 
-Shiloh runs a single Hub for coordination, approvals, persistence, and channel adapters. Paired devices own execution of native subscription CLIs. The web console and desktop share a design system and use the same Hub service contracts.
+Hespera runs a single Hub for coordination, approvals, persistence, and channel adapters. Paired devices own execution of native subscription CLIs. The web console and desktop share a design system and use the same Hub service contracts.
 
 | Layer | Responsibilities and entry points |
 | --- | --- |

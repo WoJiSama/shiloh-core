@@ -72,6 +72,26 @@ async function fixture(options: Partial<Options> = {}) {
   }
 }
 
+test('structured pet replies are sent only to devices that negotiate them', { timeout: 8_000 }, async t => {
+  const instance = await fixture()
+  t.after(() => instance.close())
+  const legacyReply = { type: 'pet_reply', requestId: 'request-one', ok: false, message: 'Already running' } as const
+  const reply = { ...legacyReply, errorCode: 'busy' } as const
+  for (const supportsStructured of [false, true]) {
+    const client = await instance.connect()
+    const capabilities = [{ id: 'desktop.pet.v1', riskTier: 'L2_CONFIRM_REQUIRED' }]
+    if (supportsStructured) capabilities.push({ id: 'desktop.pet.reply.v1', riskTier: 'L0_READ' })
+    await client.exchange({ ...hello, capabilities })
+    const next = once(client.socket, 'message')
+    assert.equal(instance.hub.sendLive(hello.deviceId, reply), true)
+    const [data] = await next
+    assert.deepEqual(parseDeviceProtocolV2Frame(String(data)), supportsStructured ? reply : legacyReply)
+    const closed = once(client.socket, 'close')
+    client.socket.close()
+    await closed
+  }
+})
+
 test('v2 negotiates Hub risk floors, authorizes job claims and acknowledges durable idempotent receipts', { timeout: 8_000 }, async t => {
   const durable = new Map<string, unknown>()
   const instance = await fixture({

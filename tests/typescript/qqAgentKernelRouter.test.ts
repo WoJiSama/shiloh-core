@@ -233,10 +233,10 @@ test('private participation uses sender identity and honors the Owner and channe
 test('addressed-only groups accept mentions, replies, and wake aliases', () => {
   const ambient = { participate: false, directlyAddressed: false, reason: 'group_addressed_only_ambient', trustDomain: 'public' }
   assert.deepEqual(evaluate(), ambient)
-  assert.deepEqual(evaluate({ text: 'shilohfan 有人见过吗？' }), ambient)
+  assert.deepEqual(evaluate({ text: 'hesperafan 有人见过吗？' }), ambient)
   for (const input of [
-    { mentionedBot: true }, { repliedToBot: true }, { text: ' 希洛，帮我查一下 ' },
-    { text: '希洛帮我查一下' }, { text: 'SHILOH please help' }, { text: '@Shiloh: 请帮忙' },
+    { mentionedBot: true }, { repliedToBot: true }, { text: ' Hespera，帮我查一下 ' },
+    { text: 'Hespera帮我查一下' }, { text: 'HESPERA please help' }, { text: '@Hespera: 请帮忙' },
   ]) {
     assert.deepEqual(evaluate(input), {
       participate: true, directlyAddressed: true, reason: 'group_addressed', trustDomain: 'public',
@@ -252,7 +252,7 @@ test('in-message aliases are candidates, with boundaries for Latin names and no 
   for (const text of ['hey SHILOH!', 'myshiloh，shiloh你来看看']) {
     assert.equal(evaluate({ text, settings }).candidateAlias, 'Shiloh')
   }
-  for (const text of ['咬咬希洛', 'myshiloh', 'ask shiloh2', 'a_shiloh', 'see https://example.org/Shiloh']) {
+  for (const text of ['咬咬Hespera', 'myshiloh', 'ask shiloh2', 'a_shiloh', 'see https://example.org/Shiloh']) {
     assert.equal(evaluate({ text, settings }).reason, 'group_addressed_only_ambient')
   }
   assert.equal(evaluate({ text: 'Shiloh，找小云', settings }).directlyAddressed, true)
@@ -265,19 +265,19 @@ test('address check runs once per claim in the public group, even during ambient
     return { shouldRespond: true, reason: 'interaction' }
   } })
   await receive('另一个群', { ...group, conversationId: 'other' })
-  await receive('希洛，在吗', group)
+  await receive('Hespera，在吗', group)
   const incoming = { ...group, platformMessageId: 'bite' }
-  const [first, duplicate] = await Promise.all([receive('咬咬希洛', incoming), receive('咬咬希洛', incoming)])
+  const [first, duplicate] = await Promise.all([receive('咬咬Hespera', incoming), receive('咬咬Hespera', incoming)])
   assert.equal(first.outcome.reason, 'group_alias_addressed')
   assert.equal(first.outcome.replied, true)
   assert.equal(first.outcome.trustDomain, 'public')
   assert.equal(duplicate.outcome.reason, 'duplicate_message')
   assert.equal(checks.length, 1)
-  assert.equal(checks[0]?.candidateAlias, '希洛')
-  assert.deepEqual(checks[0]?.recentMessages.map(line => line.text), ['希洛，在吗', '收到。'])
+  assert.equal(checks[0]?.candidateAlias, 'Hespera')
+  assert.deepEqual(checks[0]?.recentMessages.map(line => line.text), ['Hespera，在吗', '收到。'])
   assert.equal(requests.length, 2)
   const history = await storage.working.listRecentMessages(groupScope, { now: timestamp })
-  assert.equal(history.filter(line => line.text === '咬咬希洛').length, 1)
+  assert.equal(history.filter(line => line.text === '咬咬Hespera').length, 1)
   assert.equal(history.at(-1)?.replyToMessageId, 'bite')
 })
 
@@ -288,11 +288,11 @@ test('address check skips explicit calls and rejects reports without falling thr
     if (++checks > 1) throw new Error('unavailable')
     return { shouldRespond: false, reason: 'model text stays private' }
   } })
-  const text = '有人知道为什么他说要咬咬希洛吗？'
+  const text = '有人知道为什么他说要咬咬Hespera吗？'
   for (const overrides of [{ ...group, mentionedBot: true }, { ...group, repliedToBot: true }, {}]) {
     assert.equal((await receive(text, overrides)).outcome.replied, true)
   }
-  assert.equal((await receive('#状态 希洛', group)).outcome.reason, 'host_admin_command')
+  assert.equal((await receive('#状态 Hespera', group)).outcome.reason, 'host_admin_command')
   assert.equal(checks, 0)
   assert.equal((await receive(text, group)).outcome.reason, 'group_alias_not_addressed')
   assert.equal((await receive(text, group)).outcome.reason, 'group_alias_unavailable')
@@ -305,7 +305,7 @@ test('address check skips explicit calls and rejects reports without falling thr
 test('late address verdicts cannot start turns after recall or a live policy change', async t => {
   for (const change of ['recall', 'disable', 'alias', 'sharing']) {
     const policy = { groupId: group.conversationId, participationMode: 'addressed_only' as const, enabled: true, shareHistoryAcrossAccounts: false }
-    const settings = { ...defaults, wakeAliases: ['希洛'], groupPolicies: [policy] }
+    const settings = { ...defaults, wakeAliases: ['Hespera'], groupPolicies: [policy] }
     const controller = new AbortController()
     const { receive, requests, router } = fixture(t, { settings, async addressPreCheck() {
       if (change === 'recall') controller.abort()
@@ -314,7 +314,7 @@ test('late address verdicts cannot start turns after recall or a live policy cha
       if (change === 'sharing') policy.shareHistoryAcrossAccounts = true
       return { shouldRespond: true, reason: 'interaction' }
     } })
-    const { outcome } = await receive('你怎么看，希洛', { ...group, signal: controller.signal, platformMessageId: change,
+    const { outcome } = await receive('你怎么看，Hespera', { ...group, signal: controller.signal, platformMessageId: change,
       accountId: 'bot', binding: { agentId, personaId: 'shiloh' } })
     assert.equal(outcome.reason, 'group_alias_cancelled', change)
     assert.equal(router.getStats().ambientRecorded, 0)
@@ -508,7 +508,7 @@ test('ambient group messages are recorded once in public memory without a model 
   assert.equal(f.requests.length, 0)
   assert.equal(f.router.getStats().ambientRecorded, 1)
 
-  await f.receive('希洛，会议几点开始？', group)
+  await f.receive('Hespera，会议几点开始？', group)
   assert.ok(f.requests[0]?.messages.some(message => message.content === text))
 })
 
@@ -527,7 +527,7 @@ test('addressed group prompts and tools stay within the public trust domain', as
   assert.ok(f.requests[0]?.messages.some(message => message.content?.includes('owner-long-term-note')))
   assert.deepEqual(f.requests[0]?.tools?.map(tool => tool.function.name), [device.name])
 
-  const { outcome, replies } = await f.receive('希洛，projectledger 是什么？', group)
+  const { outcome, replies } = await f.receive('Hespera，projectledger 是什么？', group)
   assert.deepEqual(outcome, { handled: true, replied: true, reason: 'group_addressed', trustDomain: 'public',
     delivery: { state: 'sent', messageId: 'reply-1' } })
   assert.deepEqual(replies, ['收到。'])
@@ -747,7 +747,7 @@ test('the router leaves host commands unhandled and acknowledges the disabled ch
   const { outcome, replies } = await f.receive('#观测日志')
   assert.deepEqual(outcome, { handled: false, replied: false, reason: 'host_admin_command', trustDomain: 'owner' })
   assert.deepEqual(replies, [])
-  assert.deepEqual((await f.receive('希洛，今天好。', group)).outcome, { handled: false, replied: false, reason: 'qq_kernel_disabled' })
+  assert.deepEqual((await f.receive('Hespera，今天好。', group)).outcome, { handled: false, replied: false, reason: 'qq_kernel_disabled' })
   assert.equal(f.router.getStats().bypassedAdminCommands, 1)
   assert.equal(f.requests.length, 0)
   assert.equal((await f.storage.health()).workingMessages, 0)

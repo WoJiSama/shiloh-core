@@ -15,7 +15,7 @@ export function isToneCorrectionMessage(text = "") {
 export function hasMeaningfulUserText(text = "") {
   return Boolean(String(text || "")
     .replace(/\[CQ:[^\]]+\]/g, " ")
-    .replace(/^\s*希洛(?:希洛)?[，,。.!！?？：:\s]*/i, "")
+    .replace(/^\s*(?:Hespera|希洛)(?:(?:Hespera|希洛))?[，,。.!！?？：:\s]*/i, "")
     .replace(/[\s，,。.!！?？：:~～]+/g, "")
     .trim())
 }

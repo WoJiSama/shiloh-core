@@ -1169,7 +1169,7 @@ async function handleToolInner(host:ChatTurnHost, e:ChatTurnEvent) {
 	        const totalElapsed = Date.now() - handleToolStartAt
 	        logger.info(`[对话耗时] group=${e?.group_id || ""} user=${e?.user_id || ""} ${formatTurnPlanLog(session.turnPlan)} total=${totalElapsed}ms merged=${e?._mergedMessageCount || 0} 瀑布=${Object.entries(waterfall).filter(([key]) => key !== "queued").map(([key, ms]) => `${key}=${ms}ms`).join(" ")}${(waterfall.queued || 0) > 500 ? ` 队列等待=${waterfall.queued}ms` : ""}`, { turnId: e?._turnId })
 	        if (e.group_id && !e._longRunningToolTask) host.recordReplyLatency(e.group_id, totalElapsed,e)
-	        // 回合诊断留存:供 #希洛调试 命令回显(纯观测,不影响主链路)
+	        // 回合诊断留存:供 #Hespera调试 命令回显(纯观测,不影响主链路)
 	        recordTurnDiagnostics({
 	          groupId: e?.group_id,
 	          userId: e?.user_id,

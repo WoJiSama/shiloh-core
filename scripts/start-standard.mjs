@@ -40,7 +40,7 @@ export async function startStandard(args) {
   const shutdown = () => stop.abort()
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
-  const host = await openStandardHost(config, {signal:stop.signal,onLost:()=>{
+  const host = await openStandardHost(config, {hostMode:'standard',signal:stop.signal,onLost:()=>{
     process.exitCode=1
     shutdown()
   }})

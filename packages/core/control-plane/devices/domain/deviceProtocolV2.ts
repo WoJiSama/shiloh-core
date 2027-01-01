@@ -115,6 +115,7 @@ const riskFloors = new Map<string, RiskTier>([
   ['workspace.open_ide.v1', 'L2_CONFIRM_REQUIRED'],
   ['notification.state.v1', 'L0_READ'],
   ['desktop.pet.v1', 'L2_CONFIRM_REQUIRED'],
+  ['desktop.pet.reply.v1', 'L0_READ'],
   ['task.receipt', 'L0_READ'],
   ['cli.resume', 'L2_CONFIRM_REQUIRED'],
   ['cli.cancel', 'L2_CONFIRM_REQUIRED'],

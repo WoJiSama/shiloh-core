@@ -34,7 +34,7 @@ test('Hub owner discovers, approves collection, displays and revokes a local ses
     initializeStandardHost(file)
     const config = readStandaloneAgentConfig(file, {})
     config.console = { ...config.console, port: 0 }
-    host = await openStandardHost(config, { signal: stopped.signal, onLost: () => stopped.abort() })
+    host = await openStandardHost(config, { hostMode: 'compat', signal: stopped.signal, onLost: () => stopped.abort() })
 
     const endpoint = 'http://127.0.0.1:' + host.address.port
     const center = '/api/task-center'

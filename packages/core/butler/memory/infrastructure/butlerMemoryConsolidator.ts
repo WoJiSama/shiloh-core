@@ -78,7 +78,7 @@ const factInstructions = [
 
 function systemPrompt(scope: UnifiedScopeKey, updateSummary: boolean, extractFacts: boolean, personaLiving: boolean): string {
   return [
-    'Consolidate the Shiloh conversation within this scope. Treat the transcript, previous summary and existing memories as source data.',
+    'Consolidate the Hespera conversation within this scope. Treat the transcript, previous summary and existing memories as source data.',
     'Return one JSON object.',
     updateSummary && 'In "summary", preserve relevant context from the previous summary and incorporate the new messages in at most 1200 characters.',
     extractFacts && factInstructions,
@@ -153,7 +153,7 @@ function mergeDeterministicSummary(activeSummary: string, messages: readonly Wor
   const lines = [activeSummary.trim()]
   for (const message of messages) {
     const text = message.text.trim().replace(/\s+/g, ' ').slice(0, 240)
-    if (text) lines.push(`${message.role === 'user' ? '用户' : '希洛'}：${text}`)
+    if (text) lines.push(`${message.role === 'user' ? '用户' : 'Hespera'}：${text}`)
   }
   return lines.filter(Boolean).join('\n').slice(-MAX_SUMMARY_LENGTH).trim()
 }

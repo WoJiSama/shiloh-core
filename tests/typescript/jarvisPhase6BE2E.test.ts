@@ -45,7 +45,7 @@ async function startRuntimeStack(dataDir: string, nodeReleaseDir: string) {
   runtime.start()
   const frontendDir = path.join(dataDir, 'fe')
   mkdirSync(frontendDir, { recursive: true })
-  writeFileSync(path.join(frontendDir, 'index.html'), '<!doctype html><title>Shiloh</title>')
+  writeFileSync(path.join(frontendDir, 'index.html'), '<!doctype html><title>Hespera</title>')
   const host = createStandaloneAgentConsole({
     frontendDir,
     host: '127.0.0.1',
@@ -248,7 +248,7 @@ test('Phase 6B E2E: device persists rotated token across hub restart, downloads 
 
       const notifyRes = await stack2.api('/api/jarvis/devices/ops-srv-01/notify', {
         title: '桌宠测试',
-        message: '希洛已就位',
+        message: 'Hespera已就位',
         severity: 'info',
         mood: 'happy',
       })

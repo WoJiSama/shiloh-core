@@ -43,7 +43,7 @@ export function cleanTeachingTarget(value = "", botName = "", prefixes:unknown[]
   const rememberIndex = text.search(/(?:你|妳)?(?:记住|记一下|记着|记得|知道|认识)(?:了)?(?:吗|嘛)?/)
   if (rememberIndex >= 0) text = text.slice(0, rememberIndex)
 
-  for (const anchor of uniqText([botName, ...(Array.isArray(prefixes) ? prefixes : []), "希洛", "这里是希洛"])) {
+  for (const anchor of uniqText([botName, ...(Array.isArray(prefixes) ? prefixes : []), "Hespera", "希洛", "这里是Hespera", "这里是希洛"])) {
     const index = text.indexOf(anchor)
     if (index >= 0) text = text.slice(0, index)
   }

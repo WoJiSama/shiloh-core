@@ -2,7 +2,7 @@ import type { ConfigSchemaItem } from '../../../../../../../packages/core/contra
 const schema: ConfigSchemaItem[] = [
   {
     component: "SOFT_GROUP_BEGIN",
-    label: "希洛语音"
+    label: "Hespera语音"
   },
   { component: "Divider", label: "语音系统" },
   {
@@ -51,7 +51,7 @@ const schema: ConfigSchemaItem[] = [
   },
   {
     field: "voiceSystem.volcengine.voiceType",
-    label: "希洛音色 ID",
+    label: "Hespera音色 ID",
     component: "Input",
     bottomHelpMessage: "声音复刻完成后得到的音色标识"
   },

@@ -16,7 +16,7 @@ export function extractGroupKnowledgeForgetTarget(text = '') {
   const actionLast = value.match(/(?:把|将)?\s*(.+?)\s*(?:忘(?:掉|记)?|删(?:掉|除)?|清除|移除)(?:了|掉)?[。！？!?]?$/u)
   if (actionLast?.[1]) {
     return compact(actionLast[1]
-      .replace(/^(?:希洛[，,：:\s]*)?(?:请|帮我|麻烦)?(?:把|将)?/u, '')
+      .replace(/^(?:(?:Hespera|希洛)[，,：:\s]*)?(?:请|帮我|麻烦)?(?:把|将)?/u, '')
       .replace(/^(?:我(?:之前)?(?:教(?:给|会)?你|你记住)的?|关于|群里的?)(?:记忆|群知识)?[：:，,、]?/u, ''))
   }
   const actionFirst = value.match(/(?:忘(?:掉|记)?|删(?:掉|除)?|清除|移除)\s*(?:一下|掉)?\s*(?:我(?:之前)?(?:教(?:给|会)你|你记住)的?|关于|群里的?|这(?:条|个)?|记忆|群知识)?\s*[：:，,、]?\s*(.+)$/u)

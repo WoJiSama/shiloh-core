@@ -15,7 +15,7 @@ export const DEFAULT_QQ_KERNEL_SETTINGS: QqKernelSettings = Object.freeze({
   groupChatEnabled: true,
   defaultGroupParticipation: 'lightweight_natural',
   groupCooldownMs: 45_000,
-  wakeAliases: Object.freeze(['希洛', 'shiloh']),
+  wakeAliases: Object.freeze(['Hespera']),
   defaultGroupExtensions: Object.freeze(['qq-media-relay', 'qq-dice']),
   groupPolicies: Object.freeze([]),
 })

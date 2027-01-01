@@ -192,7 +192,7 @@ test('5-person group chatter enforces addressee disambiguation and active floor 
 
   // 1. Alice talks directly to Shiloh -> Shiloh replies and opens active floor
   f.advance(2_000)
-  const alice1 = await f.sendGroup('alice', 'Alice', '希洛，今晚吃什么好？', { platformMessageId: 'm-a1' })
+  const alice1 = await f.sendGroup('alice', 'Alice', 'Hespera，今晚吃什么好？', { platformMessageId: 'm-a1' })
   assert.equal(alice1.outcome.replied, true)
   assert.equal(f.modelRequests.length, 1)
 
@@ -272,7 +272,7 @@ test('multi-party pre-check uses categorical gating without confidence threshold
     JSON.stringify({ shouldRespond: true, reason: 'legacy mock' }),
   ]
   let idx = 0
-  let personaHint: string | undefined = '希洛：爱聊游戏、数码和日常趣事，不爱说教。'
+  let personaHint: string | undefined = 'Hespera：爱聊游戏、数码和日常趣事，不爱说教。'
   const check = createLightweightParticipationPreCheck({
     resolveModel: () => 'precheck-model',
     resolvePersonaHint: () => personaHint,
@@ -345,7 +345,7 @@ test('coalescer merges wake setup, follow-up text, and image into one kernel tur
     coalesce: { enabled: true, wakeWindowMs: 80, normalWindowMs: 50 },
   })
 
-  const p1 = f.sendGroup('alice', 'Alice', '希洛', { platformMessageId: 'c1' })
+  const p1 = f.sendGroup('alice', 'Alice', 'Hespera', { platformMessageId: 'c1' })
   const p2 = f.sendGroup('alice', 'Alice', '帮我看下', { platformMessageId: 'c2' })
   const p3 = f.sendGroup('alice', 'Alice', '', {
     platformMessageId: 'c3',
@@ -360,12 +360,12 @@ test('coalescer merges wake setup, follow-up text, and image into one kernel tur
   assert.equal(r3.outcome.mergedCount, 3)
 
   const lastUserMsg = f.modelRequests[0]?.messages.at(-1)
-  assert.equal(lastUserMsg?.content, '希洛\n帮我看下')
+  assert.equal(lastUserMsg?.content, 'Hespera\n帮我看下')
   assert.equal(lastUserMsg?.attachments?.length, 1)
   assert.equal(lastUserMsg?.attachments?.[0]?.kind, 'image')
 
   // Earlier merged IDs are recorded so replay is deduplicated
-  const replay = await f.sendGroup('alice', 'Alice', '希洛', { platformMessageId: 'c1' })
+  const replay = await f.sendGroup('alice', 'Alice', 'Hespera', { platformMessageId: 'c1' })
   assert.equal(replay.outcome.reason, 'duplicate_message')
   assert.equal(f.modelRequests.length, 1)
 })
@@ -383,7 +383,7 @@ test('multi-beat delivery splits casual paragraphs and applies smart conditional
   })
 
   // Case 1: 0 intervening messages -> NO quote on beat 0 or beat 1
-  const quiet = await f.sendGroup('alice', 'Alice', '希洛，我刚刚差点把咖啡洒了', { platformMessageId: 'q1' })
+  const quiet = await f.sendGroup('alice', 'Alice', 'Hespera，我刚刚差点把咖啡洒了', { platformMessageId: 'q1' })
   assert.equal(quiet.outcome.replied, true)
   assert.equal(quiet.outcome.beatsSent, 2)
   assert.equal(quiet.sent.length, 2)
@@ -398,7 +398,7 @@ test('multi-beat delivery splits casual paragraphs and applies smart conditional
     multiBeat: { enabled: true, maxBeats: 3, delayEnabled: false },
     streamReply: () => '第一句先说结论。\n\n第二句补充一下细节。',
   })
-  const delayedReply = await elapsedFixture.sendGroup('alice', 'Alice', '希洛，我刚刚看到一个好玩的帖子', {
+  const delayedReply = await elapsedFixture.sendGroup('alice', 'Alice', 'Hespera，我刚刚看到一个好玩的帖子', {
     platformMessageId: 'q2',
     occurredAt: elapsedFixture.now() - 30_000,
   })
@@ -946,13 +946,13 @@ test('Wave R1-A: replyToBot hydration, explicit empty quote options, intervening
     botAccountId,
     mentionedBot: false,
     mentionedUserIds: ['charlie'],
-    text: '希洛昨天发的链接呢',
+    text: 'Hespera昨天发的链接呢',
     settings,
     now: clock,
   })
   assert.equal(aliasWithOtherAt.participate, false)
   assert.equal(aliasWithOtherAt.reason, 'group_alias_pending')
-  assert.equal(aliasWithOtherAt.candidateAlias, '希洛')
+  assert.equal(aliasWithOtherAt.candidateAlias, 'Hespera')
 
   // 5. P0-CORE2: handleRecall marks the working message recalled
   await router.handleRecall!({

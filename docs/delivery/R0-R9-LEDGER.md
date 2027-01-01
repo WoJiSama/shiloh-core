@@ -1,4 +1,4 @@
-# Shiloh v2.4 交付账本
+# Hespera v2.4 交付账本
 
 [D1–D22、R0 和 E1–E32 逐项验收索引与复验命令](ACCEPTANCE.md) · [上游许可](UPSTREAM-LICENSES.md) · [恢复](RECOVERY.md) · [安全基线](../SECURITY_BASELINE.md)
 

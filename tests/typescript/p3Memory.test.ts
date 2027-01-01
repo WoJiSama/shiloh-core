@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { DatabaseSync } from 'node:sqlite'
 import type { UnifiedScopeKey } from '../../packages/plugin-sdk/contracts/unifiedScope.js'
 import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/storage/domain/unifiedStorageDomain.js'
 import { openDatabase } from '../../packages/core/storage-sql/sql/infrastructure/database.js'
@@ -150,4 +151,27 @@ test('snapshot imports rebuild postings atomically and survive exact retry', asy
   } finally {
     await db.close()
   }
+})
+
+test('web previews read bounded index pages and skip invisible edges', async t => {
+  const {db,storage} = await fixture()
+  t.after(() => db.close())
+  const scope: UnifiedScopeKey = {agentId:'agent',scopeId:'web:preview',trustDomain:'owner',scopeKind:'owner',ownerUserId:'owner'}
+  const {record} = await storage.working.appendMessage({scope,senderId:'owner',senderName:'user',role:'user',text:'x',createdAt:1})
+  const session = (await storage.working.getSession(scope))!
+  const target = createSqlMemoryStorage(db,{...identity,tenantId:'preview'})
+  const messages = Array.from({length:130},(_,i)=>({...record,id:'preview-'+i,seq:i+1,
+    role:i===120?'assistant' as const:'user' as const, recalledAt:i<9?1:null, expiresAt:i>120?2:null,
+    text:i===9?' ':i===10?'第一条':i===120?'最新回复':'text'}))
+  await target.importSnapshot({importId:'preview',sessions:[{...session,lastSeq:130}],messages})
+  const queries: string[] = []
+  const prepare = DatabaseSync.prototype.prepare
+  t.mock.method(DatabaseSync.prototype,'prepare',function(this: DatabaseSync, sql: string) {
+    if (/SELECT.*FROM p3_memory_messages/i.test(sql)) queries.push(sql)
+    return prepare.call(this,sql)
+  })
+  const [result] = await target.working.listWebSessions!({agentId:'agent',ownerUserId:'owner',limit:1,now:100,query:'最新'})
+  assert.deepEqual([result?.firstUserText,result?.previewText],['第一条','最新回复'])
+  assert.equal(queries.length,4)
+  assert.ok(queries.every(sql=>/ORDER BY event_ms (ASC|DESC) LIMIT 8/.test(sql)))
 })

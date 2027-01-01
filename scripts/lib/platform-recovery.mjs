@@ -1,7 +1,7 @@
 const tablesByVersion = [
   ['platform_users', 'identity_bindings', 'collaborator_grants', 'resource_acl', 'platform_documents'],
   ['p3_memory_sessions', 'p3_memory_messages', 'p3_memory_entries', 'p3_memory_rules', 'p3_memory_generations',
-    'p3_memory_commitments', 'p3_memory_reconciliations', 'p3_memory_vibes',
+    'p3_memory_commitments', 'p3_memory_reconciliations', 'p3_memory_loops', 'p3_memory_journal', 'p3_memory_vibes',
     'p3_memory_inner', 'p3_memory_imports', 'p3_memory_postings', 'p3_memory_guard', 'sql_platform_host',
     'sql_exec_scope', 'sql_exec_tasks', 'sql_exec_approvals', 'sql_exec_runs', 'sql_exec_leases', 'sql_exec_write_locks',
     'sql_exec_dispatch', 'sql_exec_receipts'],
@@ -13,6 +13,8 @@ const tablesByVersion = [
   ['plugin_records', 'node_operations', 'attachment_records', 'butler_records', 'automation_rules', 'evaluation_records'],
   ['project_repositories', 'project_workspaces', 'project_slots', 'project_operations'],
   ['coordinator_children', 'coordinator_questions', 'coordinator_merges', 'coordinator_reservations'],
+  ['platform_roles', 'platform_user_roles', 'platform_external_clients', 'platform_tasks', 'platform_task_workflow_revisions',
+    'platform_task_runs', 'platform_task_run_events', 'platform_task_attachments', 'platform_task_audit_logs'],
 ]
 const ledger = 'shiloh_schema_versions'
 const marker = 'shiloh_offline_operation'
@@ -79,6 +81,10 @@ export async function matchesOfflineTarget(tx, fingerprint) {
 }
 export const finishOfflineTarget = tx => tx.execute('DROP TABLE ' + marker)
 const changes = {
+  platform_external_clients: ['disabled_ms = ?, revision_no = revision_no + 1', 'disabled_ms = 0', true],
+  // Preserve the business state and event ledger. An offline copy has no live claimant.
+  platform_task_runs: ["claimed_by = '', timeout_ms = 0, cancel_requested = 1, version_no = version_no + 1",
+    "status_code IN ('QUEUED','RUNNING','WAITING_APPROVAL') AND (claimed_by <> '' OR timeout_ms <> 0 OR cancel_requested = 0)"],
   execution_policies: ["state_code = 'revoked', revision_no = revision_no + 1", "state_code <> 'revoked'"],
   workflow_plans: ["state_code = 'frozen'", "state_code IN ('active','sealed')"],
   automation_rules: ["state_code = 'disabled', revision_no = revision_no + 1", "state_code IN ('active','enabled')"],
@@ -162,6 +168,7 @@ export function verifyPlatformState(db) {
     const json = jsonFreezes[table]
     if (json) db.prepare('SELECT ' + [json.id, json.state, json.payload].join(', ') + ' FROM ' + table)
   }
+  if (version >= 35 && db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Invalid platform references')
   return version
 }
 

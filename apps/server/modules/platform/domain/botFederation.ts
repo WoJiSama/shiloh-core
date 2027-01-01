@@ -5,7 +5,7 @@ export function createBotFederation(ports:{botId():unknown;now():number}) {
 //   1) 在线 bot 发现:每个收到事件的 self_id 打心跳(redis zset,10 分钟窗口);
 //   2) 群责任选主:@ 优先,否则对(群号+在线bot列表)稳定哈希——
 //      数据类行为(归档/统计/表情收集/媒体搬运/记忆提取/指令)每群只有责任 bot 执行,
-//      被喊名/@ 的 AI 对话不受限(星彩在希洛主责的群里被喊星彩照样回);
+//      被喊名/@ 的 AI 对话不受限(星彩在Hespera主责的群里被喊星彩照样回);
 //   3) 自家 bot 互判:来自自家其他账号的消息不算普通群友消息。
 // 单 bot 部署下 onlineBots 恒为 1,所有判定退化为 true,零行为变化。
 const ONLINE_WINDOW_MS = 10 * 60 * 1000

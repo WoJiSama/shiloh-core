@@ -7,7 +7,7 @@ import { serializeUnifiedScopeKey } from '../../packages/plugin-sdk/modules/stor
 import { initializeStandardHost, openStandardHost, readStandardConfig } from '../../apps/server/bootstrap/standaloneStandardHost.js'
 
 test('real standard HTTP sessions isolate two members, root, SSE, personal data and workflow leases', {timeout:30000},async t=>{
-  const dir=await mkdtemp(path.join(process.cwd(),'.build-user-http-'))
+  const dir=await mkdtemp(path.join(process.env.SHILOH_TEST_PRIVATE_ROOT ?? process.cwd(),'.build-user-http-'))
   const file=path.join(dir,'config','agent-config.sqlite')
   const signal=new AbortController().signal
   initializeStandardHost(file)

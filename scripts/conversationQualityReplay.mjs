@@ -336,8 +336,8 @@ async function fixture(initialScenario, {confirmed = true, directToBot = false} 
   host.formatTime=()=>formatting.formatTime(host);
   host.buildMessageContent=(...args)=>formatting.buildMessageContent(host,...args);
   host.formatMessages=(messages,e,current)=>formatting.formatMessages(host,messages,e,current);
-  members.set(99,{user_id:99,nickname:currentPersona.name||'希洛',role:'member'});
-  event.bot.nickname=currentPersona.name||'希洛';
+  members.set(99,{user_id:99,nickname:currentPersona.name||'Hespera',role:'member'});
+  event.bot.nickname=currentPersona.name||'Hespera';
   if(directToBot)event.message.unshift({type:'at',qq:99});
   const executor=createModelExecutor({
     fetch:async (url,options)=>{

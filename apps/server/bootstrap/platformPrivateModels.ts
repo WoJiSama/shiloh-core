@@ -6,6 +6,7 @@ import { lockScope } from '../../../packages/core/storage-sql/accounts/infrastru
 import { ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
 import { normalizePrivateModelEndpoint } from './platformPrivateModelTransport.js'
 import { openPrivateModelKey, sealPrivateModelKey } from './standaloneModelCredentials.js'
+import { modelSecretSuffix } from './platformModelStream.js'
 
 export interface PrivateModelChannel {
   channelId: string
@@ -13,10 +14,13 @@ export interface PrivateModelChannel {
   model: string
   enabled: boolean
   credentialConfigured: boolean
+  credentialState: AccountKey['state'] | 'missing'
+  reason: string
+  cooldownUntil: number
   revision: number
 }
 
-type StoredChannel = Omit<PrivateModelChannel, 'credentialConfigured'> & {
+type StoredChannel = Omit<PrivateModelChannel, 'credentialConfigured' | 'credentialState'> & {
   sealed: string
   state: AccountKey['state']
   cooldownUntil: number
@@ -40,7 +44,7 @@ function parseChange(body: unknown) {
   const { action, channelId, baseUrl, model, enabled, apiKey, expectedRevision } = body as Record<string, unknown>
   if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw invalid()
   const keys = Object.keys(body)
-  if (action === 'private-delete' && isId(channelId) && expectedRevision > 0 &&
+  if ((action === 'private-delete' || action === 'private-test') && isId(channelId) && expectedRevision > 0 &&
     keys.every(key => ['action', 'channelId', 'expectedRevision'].includes(key))) {
     return { action, channelId, expectedRevision } as const
   }
@@ -58,8 +62,10 @@ export async function openPrivateModelPool(options: {
   instance: string
   ownerChatAlias: string
   allowsPublicText: (text: string) => boolean
+  now?: () => number
 }) {
   const { db, scope, directory, instance, allowsPublicText, ownerChatAlias } = options
+  const now = options.now ?? Date.now
   const documents = new ScopedDocuments(db, scope)
   let secrets: readonly string[] = []
   let readRevision = -1
@@ -76,9 +82,14 @@ export async function openPrivateModelPool(options: {
   const allowsPrivateText = (value: string) => secrets.every(secret => !value.includes(secret))
   function summarize(channels: readonly StoredChannel[]): PrivateModelChannel[] {
     const safe = (value: string) => allowsPublicText(value) && allowsPrivateText(value) ? value : '[redacted]'
-    return channels.map(({ channelId, baseUrl, model, enabled, revision, sealed }) => ({
-      channelId: safe(channelId), baseUrl: safe(baseUrl), model: safe(model), enabled, revision, credentialConfigured: !!sealed,
-    }))
+    return channels.map(row => {
+      const configured = isKey(unseal(row))
+      const cooldownElapsed = row.state === 'cooling' && row.cooldownUntil <= now()
+      return { channelId: safe(row.channelId), baseUrl: safe(row.baseUrl), model: safe(row.model), enabled: row.enabled,
+        revision: row.revision, credentialConfigured: configured, credentialState: configured ? (cooldownElapsed ? 'active' : row.state) : 'missing',
+        reason: configured ? (cooldownElapsed ? '' : safe(row.reason)) : 'credential_missing',
+        cooldownUntil: configured && !cooldownElapsed ? row.cooldownUntil : 0 }
+    })
   }
   async function load() {
     const document = await read()
@@ -89,13 +100,15 @@ export async function openPrivateModelPool(options: {
 
   return {
     allowsPrivateText,
+    heldSecretSuffix: (value: string) => modelSecretSuffix(value, secrets),
     maxSecretLength: () => Math.max(0, ...secrets.map(secret => secret.length)),
     async refresh() { await load() },
     async matchesChat(alias: string) {
       return (await load()).some(row => row.enabled && (alias === ownerChatAlias || alias === 'model' || alias === row.model))
     },
     async privateChannels() { return summarize(await load()) },
-    async changePrivate(body: unknown, authorize: (tx: SqlExecutor) => Promise<void>) {
+    async changePrivate(body: unknown, authorize: (tx: SqlExecutor) => Promise<void>,
+      probe?: (base: URL, key: string, model: string) => Promise<KeyFailure | undefined>) {
       const change = parseChange(body)
       // Seal and validate against a snapshot before acquiring any database locks.
       // Master key access may involve synchronous filesystem work.
@@ -118,8 +131,19 @@ export async function openPrivateModelPool(options: {
           channelId: change.channelId, baseUrl: change.baseUrl, model: change.model, enabled: change.enabled,
           revision: revision + 1, sealed: replacement ? sealPrivateModelKey(binding(change), replacement) : previous!.sealed,
           state: replacement ? 'active' : previous!.state, reason: replacement ? '' : previous!.reason,
-          cooldownUntil: replacement ? 0 : previous!.cooldownUntil, changedMs: Date.now(),
+          cooldownUntil: replacement ? 0 : previous!.cooldownUntil, changedMs: now(),
         })
+      }
+      if (change.action === 'private-test') {
+        const key = previous && unseal(previous)
+        if (!previous || !isKey(key) || !probe) throw invalid()
+        const reason = await probe(new URL(previous.baseUrl), key, previous.model)
+        const transient = reason === 'rate_limited' || reason === 'unavailable'
+        const at = now()
+        next.push({ ...previous, revision: revision + 1, changedMs: at,
+          state: reason ? (transient && previous.state !== 'disabled' ? 'cooling' : 'disabled') : 'active',
+          reason: transient && previous.state === 'disabled' ? previous.reason : reason ?? '',
+          cooldownUntil: transient ? at + 60_000 : 0 })
       }
       const document = await db.transaction(async tx => {
         await authorize(tx)
@@ -135,6 +159,7 @@ export async function openPrivateModelPool(options: {
       const channels: AccountChannel[] = []
       const keys: AccountKey[] = []
       for (const row of rows) {
+        if (!isKey(unseal(row))) continue
         const channelId = accountId(row.channelId)
         channels.push({ channelId, track: 'api', provider: 'openai', endpointRef: channelId, priority: 0, weight: 1,
           enabled: row.enabled, aliases: Object.fromEntries([[ownerChatAlias, row.model], ['model', row.model], [row.model, row.model]]) })
@@ -146,7 +171,7 @@ export async function openPrivateModelPool(options: {
     async resolve(route: ApiRoute) {
       const row = (await load()).find(row => accountId(row.channelId) === route.channel.channelId)
       if (!row || !row.enabled || row.state === 'disabled' || row.state === 'manual' ||
-        row.revision !== route.key.revision || row.model !== route.model) return
+        row.cooldownUntil > now() || row.revision !== route.key.revision || row.model !== route.model) return
       const key = unseal(row)
       if (!isKey(key)) return
       return { base: new URL(row.baseUrl), key }
@@ -160,7 +185,7 @@ export async function openPrivateModelPool(options: {
         row.state = failure === 'rate_limited' || failure === 'unavailable' ? 'cooling' : 'disabled'
         row.reason = failure
         row.changedMs = nowMs
-        row.cooldownUntil = Math.max(row.cooldownUntil, nowMs + cooldownMs)
+        row.cooldownUntil = row.state === 'cooling' ? Math.max(row.cooldownUntil, nowMs + cooldownMs) : 0
         await documents.save(documentKind, documentId, value, revision, tx)
       })
     },

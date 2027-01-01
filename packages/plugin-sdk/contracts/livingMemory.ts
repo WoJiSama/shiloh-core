@@ -59,7 +59,7 @@ export interface ShilohInnerState extends EnergyMoodState {
 }
 
 export interface LivingMemoryStore {
-  // Shiloh Inner State
+  // Hespera Inner State
   getInnerState(agentId: string): Promise<ShilohInnerState | null>
   upsertInnerState(state: ShilohInnerState): Promise<void>
   updateInnerState(agentId: string, now: number, update: (current: ShilohInnerState) => ShilohInnerState): Promise<ShilohInnerState>

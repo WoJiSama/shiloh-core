@@ -35,7 +35,7 @@ function looksLikeBotIdentityChallenge(text = "", { botNames = [] }: { botNames?
     .map(name => String(name || "").trim())
     .filter(Boolean)
     .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-  const target = ["你", "妳", "希洛", "小希", ...escapedNames].join("|")
+  const target = ["你", "妳", "Hespera", "希洛", "小希", ...escapedNames].join("|")
   const identity = "机器人|AI|人工智能|bot"
   return new RegExp(`(?:${target}).{0,16}(?:像|是|是不是|不就是|不会是|难道是|怎么.{0,4}像).{0,10}(?:${identity})`, "i").test(content) ||
     new RegExp(`(?:${target}).{0,16}(?:不是|不像).{0,8}(?:真人|活人)`, "i").test(content) ||
@@ -84,7 +84,7 @@ function removeUnpromptedIntimacy(text = "", context: Context = {}) {
   const output = String(text || "")
   // 只收住明确回应亲昵称呼的整句，不改写普通羞赧、转述或引用。
   if (/^(?:欸|嗯嗯?|诶)[，,、 \t]*别突然这么叫呀[，,、 \t]*(?:我)?有点不好意思(?:啦|欸)?[。！？!?…~～]*$/u.test(output)) {
-    const name = context.botNames?.find(value => value.trim())?.trim() || "希洛"
+    const name = context.botNames?.find(value => value.trim())?.trim() || "Hespera"
     return `叫我${name}就好。`
   }
   // 代码、引用和被讨论的原话不是机器人对当前收件人的称呼。

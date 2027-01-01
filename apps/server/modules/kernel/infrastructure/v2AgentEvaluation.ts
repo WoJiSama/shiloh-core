@@ -96,7 +96,7 @@ const ownerUserId = 'eval-owner'
 const ownerScope = { agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: 'web:default' } as const
 const groupScope = { agentId, trustDomain: 'public', scopeKind: 'group', scopeId: 'eval-group' } as const
 const desktop = { deviceId: 'eval-desktop', name: 'Eval Desktop', platform: 'windows_pc', ownerUserId } as const
-const baseSystemPrompt = 'You are Shiloh.'
+const baseSystemPrompt = 'You are Hespera.'
 const fixtureUrl = 'https://releases.example.test/aurora'
 
 function createKernel({ storage, now }: ScenarioContext, modelProvider: StreamingModelProvider, options: Partial<AgentKernelOptions> = {}) {
@@ -522,7 +522,7 @@ async function coreToolsDevicesAndDiscovery(context: ScenarioContext) {
 async function ambientParticipationAndSilence(context: ScenarioContext) {
   const { storage, now } = context
   const social = classifyKernelTurn(ownerTurn(context, 'social', '请问你今天心情怎么样？'))
-  const device = classifyKernelTurn(ownerTurn(context, 'device', '希洛，我电脑卡住了，能帮我看看CPU吗？'))
+  const device = classifyKernelTurn(ownerTurn(context, 'device', 'Hespera，我电脑卡住了，能帮我看看CPU吗？'))
   assert.equal(social.intent, 'question')
   assert.equal(social.taskFirst, false)
   assert.equal(device.intent, 'device_control')

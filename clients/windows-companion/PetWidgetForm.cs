@@ -117,7 +117,7 @@ internal sealed class PetWidgetForm : Form
         chat.VisibleChanged += (_, _) => WakePet();
         bubble.VisibleChanged += (_, _) => WakePet();
 
-        Text = "桌面小希洛";
+        Text = "Hespera 桌宠";
         AccessibleName = Text;
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
@@ -135,10 +135,10 @@ internal sealed class PetWidgetForm : Form
         restingLocation = Location = WindowPlacement.Clamp(initial, Size, area);
 
         summonItem = new ToolStripMenuItem("", null, (_, _) => ToggleChat());
-        showPetItem = new ToolStripMenuItem("显示桌面小希洛", null, (_, _) => SetPetVisible(!preferences.PetVisible));
+        showPetItem = new ToolStripMenuItem("显示Hespera 桌宠", null, (_, _) => SetPetVisible(!preferences.PetVisible));
         edgeAutoHideItem = new ToolStripMenuItem("贴边自动半隐藏", null, (_, _) => ToggleEdgeAutoHide());
         muteItem = new ToolStripMenuItem("静音普通气泡", null, (_, _) => ToggleMute());
-        hubItem = new ToolStripMenuItem("打开 Shiloh Hub 控制台", null,
+        hubItem = new ToolStripMenuItem("打开 Hespera Hub 控制台", null,
             (_, _) => CompanionChatForm.OpenHttpUrl(bridge.Session?.HubConsoleUrl)) { Enabled = false };
         var hotkeyMenu = new ToolStripMenuItem("切换快捷键");
         foreach (var preset in HotkeyPresets)
@@ -164,7 +164,7 @@ internal sealed class PetWidgetForm : Form
         UpdateMenuChecks();
 
         trayIcon = CreateTrayIcon();
-        tray = new NotifyIcon { Icon = trayIcon, Text = "Shiloh 桌面伴侣", ContextMenuStrip = trayMenu };
+        tray = new NotifyIcon { Icon = trayIcon, Text = "Hespera 桌面伴侣", ContextMenuStrip = trayMenu };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ToggleChat(); };
 
         bridge.SessionChanged += SessionChanged;
@@ -217,7 +217,7 @@ internal sealed class PetWidgetForm : Form
         PollPresence();
         presenceTimer.Start();
         if (show) ToggleChat();
-        else tray.ShowBalloonTip(3000, "Shiloh 桌面伴侣已就绪",
+        else tray.ShowBalloonTip(3000, "Hespera 桌面伴侣已就绪",
             activeHotkey is { } hotkey ? $"按 {hotkey.Label} 或点击托盘图标打开对话面板" : "点击系统托盘图标打开对话面板",
             ToolTipIcon.Info);
     }
@@ -286,7 +286,7 @@ internal sealed class PetWidgetForm : Form
         if (TryRegisterHotkey(preset))
         {
             SavePreference("companion-hotkey.json", new HotkeyPreference(preset.Id));
-            tray.ShowBalloonTip(2500, "Shiloh 快捷键已更新", $"按 {preset.Label} 打开对话面板", ToolTipIcon.Info);
+            tray.ShowBalloonTip(2500, "Hespera 快捷键已更新", $"按 {preset.Label} 打开对话面板", ToolTipIcon.Info);
         }
         else
         {

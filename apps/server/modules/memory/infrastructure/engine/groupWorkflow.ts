@@ -1,7 +1,7 @@
 import type {GroupMember,WorkflowRule} from '../../../../../../packages/core/contracts/memoryEngine.js'
 import { compactText } from './constants.js'
 
-const TEACHING_PATTERN = /(?:^|[，,。；;\s])(?:请|麻烦)?(?:你|希洛)?\s*(?:记住|记一下|记着|记得|记好|记下来)?[，,\s]*(?:如果|要是|当|遇到)([\s\S]{1,120}?)(?:的时候|时)?\s*(?:，|,|。|；|;|\s)+(?:就|请|记得)?\s*(?:要|得|需要|可以)?\s*(?:找|通知|艾特|@|喊)\s*([\s\S]{1,180})$/i
+const TEACHING_PATTERN = /(?:^|[，,。；;\s])(?:请|麻烦)?(?:你|(?:Hespera|希洛))?\s*(?:记住|记一下|记着|记得|记好|记下来)?[，,\s]*(?:如果|要是|当|遇到)([\s\S]{1,120}?)(?:的时候|时)?\s*(?:，|,|。|；|;|\s)+(?:就|请|记得)?\s*(?:要|得|需要|可以)?\s*(?:找|通知|艾特|@|喊)\s*([\s\S]{1,180})$/i
 const EXECUTION_PATTERN = /(?:帮(?:我|忙)?|麻烦|请|可以|能不能|能否|替我)?[^\n]{0,40}(?:艾特|通知|喊(?:一下|人)?|叫(?:一下|人)?)/i
 
 function normalizeText(value:unknown = '', maxLength = 240) {

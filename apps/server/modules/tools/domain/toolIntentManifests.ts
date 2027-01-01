@@ -6,7 +6,7 @@ function normalizeText(text = "") {
   return String(text || "")
     .replace(/\[CQ:[^\]]+\]/g, " ")
     // TRSS strips a configured bot alias before this layer. Preserve the request
-    // while removing the punctuation left by forms such as "希洛，查一下...".
+    // while removing the punctuation left by forms such as "Hespera，查一下...".
     .replace(/^\s*[，,、。:：;；!?！？]+\s*/, "")
     .replace(/\s+/g, " ")
     .trim()

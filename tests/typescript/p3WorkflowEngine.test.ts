@@ -118,7 +118,7 @@ test('CLI self-loop is bounded and each write follows an individually approved r
   let now = 100
   const completions: string[] = []
   const engine = new WorkflowEngine(db, { now: () => now, leaseMs: 10,
-    onCompleteTx: async (_tx, _scope, claim, result) => { completions.push(claim.phase + ':' + result.status) } })
+    onCompleteTx: async (_tx, _scope, claim, result) => { completions.push(claim.phase + ':' + result.status); return { outcome: 'settled' } } })
   const base = workflowTemplates()[3]!
   const cli = base.nodes[1]!
   const loop = { id: 'again', from: cli.id, to: cli.id }

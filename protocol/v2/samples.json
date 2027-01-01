@@ -205,6 +205,20 @@
       "requestId": "pet-1",
       "ok": true,
       "message": "ok"
+    },
+    {
+      "type": "pet_reply",
+      "requestId": "pet-2",
+      "ok": false,
+      "message": "The daily model budget is exhausted.",
+      "errorCode": "budget_exhausted"
+    },
+    {
+      "type": "pet_reply",
+      "requestId": "pet-3",
+      "ok": true,
+      "message": "Shortened reply",
+      "truncated": true
     }
   ],
   "invalidShape": [

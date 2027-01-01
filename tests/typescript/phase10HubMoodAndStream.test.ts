@@ -21,7 +21,7 @@ import { createWsDeviceClientTransport, parseGatewayFrame } from '../../packages
 type Frame<T extends DeviceGatewayFrame['type']> = Extract<DeviceGatewayFrame, { type: T }>
 
 const request = { requestId: 'request', sessionId: 'default' }
-const persona = { personaId: 'default', personaName: '希洛' }
+const persona = { personaId: 'default', personaName: 'Hespera' }
 const ts = Date.UTC(2026, 11, 7, 4)
 const longId = 'a'.repeat(128)
 const parseDownlink = (frame: unknown) => parseGatewayFrame(JSON.stringify(frame))
@@ -77,9 +77,9 @@ test('Phase 10 downlink accepts bounded frames and rejects malformed and wrong-d
     { type: 'companion_mood', ...persona, activity: 'idle', ts },
   ]) assert.throws(() => parseDownlink(frame), TypeError, String(frame.type))
 
-  const legacyState = { type: 'companion_state', personaName: '希洛', devices: [], pendingApprovals: [], recentTasks: [], ts }
+  const legacyState = { type: 'companion_state', personaName: 'Hespera', devices: [], pendingApprovals: [], recentTasks: [], ts }
   const state = { ...legacyState, activeSessionId: 'default', personaId: 'default', mood: 'idle', checkInBubblesEnabled: true,
-    availablePersonas: [{ id: 'default', name: '希洛' }], availableSessions: [{ id: 'default', title: '默认会话', updatedAt: ts }] }
+    availablePersonas: [{ id: 'default', name: 'Hespera' }], availableSessions: [{ id: 'default', title: '默认会话', updatedAt: ts }] }
   assert.deepEqual(parseDownlink(legacyState), legacyState)
   assert.deepEqual(parseDownlink(state), state)
   for (const frame of [{ ...state, checkInBubblesEnabled: 0 }, { ...state, activeSessionId: '' }, { ...state, mood: 'busy' },
@@ -169,7 +169,7 @@ const ownerUserId = 'owner-10'
 const desktopId = 'phase10-pc'
 const hostSecret = 'phase10-fixture-provider-credential'
 const consoleToken = 'phase10-console-token'
-const personas = [{ id: 'default', name: '希洛' }, { id: 'star', name: '星彩' }, { id: 'river', name: '阮溪' }]
+const personas = [{ id: 'default', name: 'Hespera' }, { id: 'star', name: '星彩' }, { id: 'river', name: '阮溪' }]
 const readTool = buildDeviceKernelToolName(desktopId, 'pc_system_info')
 const approvalTool = buildDeviceKernelToolName(desktopId, 'pc_launch_app')
 const ownerScope = (sessionId: string) => ({ agentId, trustDomain: 'owner', scopeKind: 'owner', scopeId: `web:${sessionId}` } as const)
@@ -410,7 +410,7 @@ test('Companion session and persona changes use Web settings, support 128-charac
   assert.equal((await desktop.reply('invalid-persona')).status, 'failed')
   assert.equal(await desktop.node.setCompanionSession({ requestId: 'clear', personaId: null }), true)
   assert.equal((await desktop.state('clear')).activeSessionId, sessionId)
-  assert.equal((await desktop.history('clear')).personaName, '希洛')
+  assert.equal((await desktop.history('clear')).personaName, 'Hespera')
   assert.equal((await hub.runtime.settingsStore.load()).personaBindings?.sessionPersonas?.[sessionId], undefined)
 
   await hub.updateSettings(settings => ({ ...settings, personaBindings: {

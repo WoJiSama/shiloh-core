@@ -87,7 +87,7 @@ test("validates ranking options and bounds result count", () => {
 
 test("parses explicit Modrinth rankings without a planner model", () => {
   assert.deepEqual(
-    parseModrinthRequestOptions("希洛查一下 Modrinth 1.21.1 Fabric 下载量前五的优化模组"),
+    parseModrinthRequestOptions("Hespera查一下 Modrinth 1.21.1 Fabric 下载量前五的优化模组"),
     { sort: "downloads", limit: 5, gameVersion: "1.21.1", loader: "fabric", category: "optimization", query: "" }
   )
   assert.deepEqual(
@@ -95,7 +95,7 @@ test("parses explicit Modrinth rankings without a planner model", () => {
     { sort: "follows", limit: 10, gameVersion: "", loader: "", category: "", query: "" }
   )
   assert.deepEqual(
-    parseModrinthRequestOptions("希洛，告诉我Modrinth 最近更新的魔法模组前五"),
+    parseModrinthRequestOptions("Hespera，告诉我Modrinth 最近更新的魔法模组前五"),
     { sort: "updated", limit: 5, gameVersion: "", loader: "", category: "magic", query: "" }
   )
   assert.equal(parseModrinthRequestOptions("帮我看看 https://modrinth.com/mod/sodium 这个链接"), null)
@@ -169,8 +169,8 @@ test("Modrinth networking falls back to the default path after an IPv4 transport
 test("the final reply instruction requires bilingual output while preserving source boundaries", () => {
   const instruction = buildModrinthBilingualReplyInstruction()
   assert.match(instruction, /英文简介/)
-  assert.match(instruction, /中文翻译（希洛）/)
-  assert.match(instruction, /排名、名称、作者、下载、关注、标签、英文简介、中文翻译（希洛）、项目页/)
+  assert.match(instruction, /中文翻译（Hespera）/)
+  assert.match(instruction, /排名、名称、作者、下载、关注、标签、英文简介、中文翻译（Hespera）、项目页/)
   assert.match(instruction, /排名: 第 1 名/)
   assert.doesNotMatch(instruction, /第 N 名/)
   assert.match(instruction, /每个模组各占一个独立聊天节点/)
@@ -204,7 +204,7 @@ test("merges translation-only JSON with authoritative Modrinth fields", () => {
   assert.match(items[0], /排名: 第 1 名/)
   assert.match(items[0], /下载: 188,475,508/)
   assert.match(items[0], /关注: 38,830/)
-  assert.match(items[0], /中文翻译（希洛）: Minecraft 的高性能渲染引擎替代品。/)
+  assert.match(items[0], /中文翻译（Hespera）: Minecraft 的高性能渲染引擎替代品。/)
   assert.equal(extractModrinthForwardItems(wrapModrinthForwardItems(items)).length, 2)
 })
 
@@ -262,7 +262,7 @@ test("extracts complete Modrinth item blocks and drops any model-added summary",
     "关注: 38,830",
     "标签: fabric, optimization",
     "英文简介: A high-performance renderer.",
-    "中文翻译（希洛）: 高性能渲染器。",
+    "中文翻译（Hespera）: 高性能渲染器。",
     "项目页: https://modrinth.com/mod/sodium",
     "[[/MODRINTH_ITEM]]",
     "看起来基本都是优化类，准备装哪个？"
@@ -277,7 +277,7 @@ test("extracts complete Modrinth item blocks and drops any model-added summary",
       "关注: 38,830",
       "标签: fabric, optimization",
       "英文简介: A high-performance renderer.",
-      "中文翻译（希洛）: 高性能渲染器。",
+      "中文翻译（Hespera）: 高性能渲染器。",
       "项目页: https://modrinth.com/mod/sodium"
     ].join("\n")
   ])
@@ -294,7 +294,7 @@ test("normalizes an old placeholder rank into a valid merged-forward item", () =
     "关注: 16,459",
     "标签: fabric, optimization",
     "英文简介: Using async path-tracing to hide Block-/Entities that are not visible",
-    "中文翻译（希洛）: 使用异步路径追踪隐藏不可见的方块/实体。",
+    "中文翻译（Hespera）: 使用异步路径追踪隐藏不可见的方块/实体。",
     "项目页: https://modrinth.com/mod/entityculling",
     "[[/MODRINTH_ITEM]]"
   ].join("\n")
@@ -306,7 +306,7 @@ test("normalizes an old placeholder rank into a valid merged-forward item", () =
     "关注: 16,459",
     "标签: fabric, optimization",
     "英文简介: Using async path-tracing to hide Block-/Entities that are not visible",
-    "中文翻译（希洛）: 使用异步路径追踪隐藏不可见的方块/实体。",
+    "中文翻译（Hespera）: 使用异步路径追踪隐藏不可见的方块/实体。",
     "项目页: https://modrinth.com/mod/entityculling"
   ].join("\n")])
 })

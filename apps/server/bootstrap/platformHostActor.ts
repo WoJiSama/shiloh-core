@@ -12,14 +12,11 @@ export function platformHostActor({ actor, rootOwnerUserId }: HostActorOptions, 
     actor.tenantId === scope.tenantId && actor.ownerUserId === scope.ownerUserId && actor.actorUserId === scope.actorUserId)
   const rootLayout = ownScope && actor.actorUserId === rootOwnerUserId
   const trusted = rootLayout && actor.role === 'owner'
-  const capabilities = new Set(actor.capabilities)
-  const executeDevices = new Set(Object.entries(actor.deviceAcl ?? {}).filter(([, permissions]) =>
-    permissions.includes('execute')).map(([deviceId]) => deviceId))
   return {
     rootLayout,
     trusted,
-    workspace: ownScope && (trusted || capabilities.has('host.workspace')),
-    scan: ownScope && (trusted || capabilities.has('host.workspace_scan')),
-    canExecute: (deviceId: string) => ownScope && (trusted || executeDevices.has(deviceId)),
+    get workspace() { return ownScope && (trusted || actor.capabilities?.includes('host.workspace') === true) },
+    get scan() { return ownScope && (trusted || actor.capabilities?.includes('host.workspace_scan') === true) },
+    canExecute: (deviceId: string) => ownScope && (trusted || actor.deviceAcl?.[deviceId]?.includes('execute') === true),
   }
 }

@@ -66,10 +66,10 @@ const DELTA_FORCE_TOOL_MANIFEST: ToolManifest = {
       "- 对 object_value，keyword 必填；缺关键词时不要乱填，应选择 chat 追问。",
       "- 对 price_history，keyword 必填；days 默认 30；limit 表示要给几个匹配物品画图，默认 5。",
       "等价例子：",
-      "- “希洛发一下今天的三角洲的改枪码，我要和277有关的” -> {\"operation\":\"solution_list\",\"keyword\":\"277\"}",
+      "- “Hespera发一下今天的三角洲的改枪码，我要和277有关的” -> {\"operation\":\"solution_list\",\"keyword\":\"277\"}",
       "- “三角洲 H70 现在多少钱” -> {\"operation\":\"object_value\",\"keyword\":\"H70\"}",
       "- “三角洲显卡最近价格走势折线图” -> {\"operation\":\"price_history\",\"keyword\":\"显卡\"}",
-      "- “希洛告诉我今天的三角洲的名字有 非洲 的物品的价格” -> {\"operation\":\"object_value\",\"keyword\":\"非洲\"}",
+      "- “Hespera告诉我今天的三角洲的名字有 非洲 的物品的价格” -> {\"operation\":\"object_value\",\"keyword\":\"非洲\"}",
       "- “看下三角洲工作台利润排行前5” -> {\"operation\":\"profit_rank\",\"place\":\"工作台\",\"limit\":5}",
       "- “三角洲今日密码” -> {\"operation\":\"daily_keyword\"}"
     ].join("\n")
@@ -114,7 +114,7 @@ const SEARCH_MUSIC_TOOL_MANIFEST: ToolManifest = {
       "- 只给歌手名或“来首周杰伦的歌”时 isArtistOnly=true，keyword=歌手名。",
       "- 不要把“放首/点歌/想听”等动词放入 keyword。",
       "等价例子：",
-      "- “希洛点一首晴天” -> {\"keyword\":\"晴天\",\"isArtistOnly\":false}",
+      "- “Hespera点一首晴天” -> {\"keyword\":\"晴天\",\"isArtistOnly\":false}",
       "- “来首周杰伦的” -> {\"keyword\":\"周杰伦\",\"isArtistOnly\":true}"
     ].join("\n")
 }
@@ -137,7 +137,7 @@ const VOICE_TOOL_MANIFEST: ToolManifest = {
       "- text 必须是短句、纯口播文字，不要 Markdown、代码或动作描写。",
       "- style 可选 normal/shy/tease/serious/sleepy；不确定就省略。",
       "等价例子：",
-      "- “希洛用语音说晚安” -> {\"text\":\"晚安，早点睡哦\",\"style\":\"sleepy\"}"
+      "- “Hespera用语音说晚安” -> {\"text\":\"晚安，早点睡哦\",\"style\":\"sleepy\"}"
     ].join("\n")
 }
 

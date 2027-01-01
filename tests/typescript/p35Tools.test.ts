@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import { openPlatformModels } from '../../apps/server/bootstrap/platformModels.js'
+import { modelBudgetWindow, openPlatformModels } from '../../apps/server/bootstrap/platformModels.js'
 import { messageFile,chatFiles } from '../../apps/server/bootstrap/platformAttachments.js'
 import { AccountPoolRepository,AccountRepository } from '../../packages/core/storage-sql/accounts/infrastructure/accounts.js'
 import { AsyncAccountControlPlane } from '../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
@@ -51,7 +51,7 @@ test('search, image generation, editing and chat select separate routes and sett
     await assert.rejects(models.tool(key,'anything',undefined,signal))
   await assert.rejects(models.tool('tools.search','synthetic-key-credential',undefined,signal))
   assert.deepEqual(calls,['/v1/chat/completions','/v1/images/generations','/v1/images/edits','/v1/chat/completions'])
-  assert.equal((await budgets.budget(scope,'platform-model-calls'))?.used,4)
+  assert.equal((await budgets.budget(scope,modelBudgetWindow(Date.now()).publicId))?.used,4)
   assert.equal((await budgets.hourly(scope,0,Date.now()+1)).reduce((n,v)=>n+Number(v.calls),0),4)
 })
 test('only explicit fast authority auto-saves and triggers a validated model draft once',async t=>{

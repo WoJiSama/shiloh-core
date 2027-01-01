@@ -89,6 +89,7 @@ test('session single writer, independent archive and unknown reconciliation requ
   assert.throws(()=>jobs.retry(b.taskId))
   assert.equal(calls.length,2)
   assert.deepEqual(quota.ledger.list().map(w=>[w.inFlight,w.estimatedUsed]),[[1,1],[1,1]])
+  assert.equal(jobs.snapshot().nativeSessions,true)
   assert.equal(jobs.snapshot().quota?.suggestion,undefined)
 })
 

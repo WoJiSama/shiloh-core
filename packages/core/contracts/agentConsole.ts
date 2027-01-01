@@ -41,6 +41,7 @@ export interface ConsoleIdentity {
   readonly userId: string
   readonly role: 'owner' | 'member'
   readonly capabilities: readonly string[]
+  readonly taskPermissions?: readonly string[]
   readonly policyRevision: number
   readonly grantGeneration: number
 }
@@ -74,6 +75,7 @@ export interface AgentConsoleAuthPort {
 }
 
 export interface AgentConsoleRequest {
+  readonly idempotencyKey?: string
   readonly method: AgentConsoleMethod
   readonly pathname: string
   readonly params: Readonly<Record<string, string>>
@@ -316,6 +318,8 @@ export interface PublicMessage {
 export type PublicReasonCode = 'permission_review' | 'probe_ok' | 'probe_failed' | 'not_configured' | 'session_default' | 'blocked' | 'complete' | 'unconfirmed'
 
 export type AgentConsoleErrorCode = 'unauthorized' | 'forbidden' | 'invalid_request' | 'conflict' | 'unavailable' |
+  'validation_error' | 'idempotency_key_conflict' | 'invalid_state_transition' | 'workflow_frozen_conflict' |
+  'task_not_found' | 'user_has_tasks' | 'user_is_submitter' | 'user_has_unresolved_work' |
   'not_found' | 'method_not_allowed' | 'body_too_large' | 'request_failed' | 'commit_outcome_unknown' | 'configuration_recovery_required' | 'candidate_stale'
 
 /** Fixed public diagnostics prevent credentials or upstream exception text reaching the browser. */

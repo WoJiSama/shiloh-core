@@ -25,8 +25,8 @@ export function platformRecords(sql:SqlExecutor, scope:DataScope, table:RecordTa
       state===undefined?owner:[...owner,state])
     return rows.map(row=>decode<T>(row))
   }
-  async function put<T>(id:string,state:string,value:T,expected=0):Promise<PlatformRecord<T>> {
-    const json=JSON.stringify(value), now=Date.now()
+  async function put<T>(id:string,state:string,value:T,expected=0,now=Date.now()):Promise<PlatformRecord<T>> {
+    const json=JSON.stringify(value)
     if(!id || id.length>128 || !state || state.length>128 || !json || Buffer.byteLength(json)>1024*1024 ||
       !Number.isSafeInteger(expected) || expected<0) throw new Error('Invalid platform record')
     const changed=expected===0

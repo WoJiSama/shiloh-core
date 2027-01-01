@@ -5,9 +5,11 @@ import type { WorkflowClaim, WorkflowCompletion } from '../../../contracts/workf
 import type { DataScope } from '../../../contracts/persistence.js'
 import { createWsDeviceV2Server } from '../../devices/infrastructure/wsDeviceV2Server.js'
 import { validateTaskBook } from './workflowGraph.js'
-import { cliLiveWindow, sensitiveCliText } from '../../jobs/cliLiveWindow.js'
+import { cliLiveWindow, shareableWorkflowPlan } from '../../jobs/cliLiveWindow.js'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+const planRejection = 'workflow_plan_rejected'
+const rejectedPlanDigest = digest(planRejection)
 const adapters = { codex: 'codex', agy: 'agy', deepseekHarness: 'dsh' } as const
 const risk = 'L2_CONFIRM_REQUIRED'
 const features = ['cli.workflow.v1', 'cli.turn.v1', 'cli.interrupt.v1', 'task.receipt'] as const
@@ -47,9 +49,12 @@ export type DeviceReceipt = {
 export interface WorkflowDeviceLedger {
   lease(claim: WorkflowClaim, deviceId: string, scope: DataScope): Promise<number | undefined>
   complete(claim: WorkflowClaim, result: WorkflowCompletion, scope: DataScope): Promise<void>
+  releaseBriefing(claim: WorkflowClaim, deviceId: string, leaseGeneration: number, scope: DataScope): Promise<void>
   receiptScope(input: DeviceReceipt): Promise<DataScope | undefined>
+  briefingUnreleased(input: DeviceReceipt, scope: DataScope): Promise<boolean>
   sessionPrefixes(input: DeviceReceipt, scope: DataScope): Promise<readonly string[]>
   hasReceipt(input: DeviceReceipt, scope: DataScope, results: readonly WorkflowCompletion[]): Promise<boolean>
+  archiveReceipt(input: DeviceReceipt, scope: DataScope, result: WorkflowCompletion): Promise<'accepted' | 'duplicate'>
 }
 
 interface Options {
@@ -60,6 +65,7 @@ interface Options {
   readonly allowsText: (text: string) => boolean
   readonly enabled: (deviceId: string) => boolean
   readonly canExecute: (deviceId: string, scope: DataScope) => boolean
+  readonly onConnected?: (deviceId: string) => void
   readonly privateDesktop: (deviceId: string) => boolean
   readonly allowInsecureHttp?: boolean | (() => boolean)
   readonly trustedProxyHost?: () => string | undefined
@@ -79,7 +85,7 @@ type Turn = {
   claimed: boolean
   settling?: boolean
   stopReason?: string
-  claiming: boolean
+  claiming?: Promise<void>
   stopped: boolean
   watchId: string
   credits: number
@@ -123,7 +129,7 @@ export class WorkflowDeviceError extends Error {
 }
 
 export function createWorkflowDeviceBridge({
-  ledger, devices, rootScope, signal, allowsText, enabled, canExecute, privateDesktop,
+  ledger, devices, rootScope, signal, allowsText, enabled, canExecute, privateDesktop, onConnected,
   allowInsecureHttp = false, trustedProxyHost, trustedProxyIp,
 }: Options) {
   const policies = new Map(devices.map(device => [device.deviceId, device]))
@@ -200,7 +206,7 @@ export function createWorkflowDeviceBridge({
       const policy = policies.get(deviceId)
       if (!policy) return false
       if (capability === 'device.status' || capability === 'task.receipt' && policy.kind === 'HostAgent') return true
-      if (capability === 'desktop.pet.v1' || capability === 'notification.state.v1') return privateDesktop(deviceId)
+      if (capability === 'desktop.pet.v1' || capability === 'desktop.pet.reply.v1' || capability === 'notification.state.v1') return privateDesktop(deviceId)
       if (capability === 'cli.subtask.v1') return policy.workspaces.some(w => w.allowWrite && w.childId)
       return policy.workspaces.length > 0 && [...features, 'session.live.v1', 'session.watch.v1'].some(value => value === capability)
     },
@@ -212,27 +218,63 @@ export function createWorkflowDeviceBridge({
       const scope = await ledger.receiptScope(input)
       if (!scope) throw new WorkflowDeviceError('conflict')
       const turn = turns.get(input.deviceId)
-      const plan = input.workflowPlan !== undefined
+      const plan = input.workflowPlan !== undefined && shareableWorkflowPlan(input.workflowPlan)
         ? validateTaskBook({ content: input.workflowPlan, sha256: digest(input.workflowPlan) }) : undefined
-      if (plan && (!input.workflowPlan || sensitiveCliText.test(input.workflowPlan) || !allowsText(input.workflowPlan))) throw new WorkflowDeviceError('forbidden')
-      const prefixes = input.workflowSessionId === undefined ? [] : await ledger.sessionPrefixes(input, scope)
+      const rejected = input.workflowPlan !== undefined
+        ? !plan || !allowsText(input.workflowPlan)
+        : input.status === 'failed' && input.evidenceSha256 === rejectedPlanDigest
+      const prefixes = input.workflowSessionId === undefined || (!plan && rejected) ? [] : await ledger.sessionPrefixes(input, scope)
       const sessionRefs = prefixes.map(prefix => prefix + input.workflowSessionId)
-      if (input.workflowSessionId && (!sessionRefs[0] || sessionRefs[0].length > 128)) throw new WorkflowDeviceError('forbidden')
+      const validSession = !input.workflowSessionId || (!!sessionRefs[0] && sessionRefs[0].length <= 128)
+      if (!rejected && !validSession) throw new WorkflowDeviceError('forbidden')
+
+      // Match the exact committed outcome even if the Hub's configured secrets
+      // changed after a lost ACK. Only the current policy can authorize a new handoff.
       const status = input.status === 'succeeded' ? 'success' : input.status === 'failed' ? 'failure' : 'unknown'
-      const result: WorkflowCompletion = { leaseId: input.executionId, status, output: {
+      const offered: WorkflowCompletion = { leaseId: input.executionId, status, output: {
         artifacts: ['sha256:' + input.evidenceSha256], ...(status === 'success' ? { exitCode: 0 } : {}),
         ...(plan ? { taskBook: plan } : {}), ...(sessionRefs[0] ? { sessionRef: sessionRefs[0] } : {}),
       } }
-      const historical = sessionRefs[1]
-      const accepted = historical
-        ? [result, { ...result, output: { ...result.output, sessionRef: historical } }]
-        : [result]
-      if (await ledger.hasReceipt(input, scope, accepted)) return 'duplicate'
+      const proofs: WorkflowCompletion[] = []
+      if (validSession && (!rejected || plan)) {
+        proofs.push(offered)
+        if (sessionRefs[1]) proofs.push({ ...offered, output: { ...offered.output, sessionRef: sessionRefs[1] } })
+      }
+      let result = offered
+      if (plan || rejected) {
+        const evidence = digest(JSON.stringify([input.evidenceSha256, input.workflowPlan, input.workflowSessionId]))
+        const failure: WorkflowCompletion = { leaseId: input.executionId, status: 'failure',
+          output: { artifacts: ['sha256:' + evidence], errors: [planRejection] } }
+        proofs.push(failure)
+        if (rejected) result = failure
+      }
+      if (await ledger.hasReceipt(input, scope, proofs)) return 'duplicate'
+      const archive = async () => {
+        const outcome = await ledger.archiveReceipt(input, scope, result)
+        return rejected ? 'plan_rejected' as const : outcome
+      }
+      // A rejected HTTP claim can produce a receipt before a briefing was
+      // released. Acknowledge its disposal only for a durable, scoped binding.
+      if (input.status !== 'succeeded') {
+        const unreleased = await ledger.briefingUnreleased(input, scope)
+        const active = turns.get(input.deviceId)
+        if (active?.offer.executionId === input.executionId && active.offer.leaseGeneration === input.leaseGeneration) {
+          // The HTTP release may race this WS frame. Once a claim starts, wait
+          // for its commit or rollback and re-read before deciding on disposal.
+          if (active.claiming) await active.claiming
+          if (unreleased && !active.claimed && (!active.stopped || await ledger.briefingUnreleased(input, scope))) {
+            stop(active, 'workflow_device_briefing_unavailable')
+            return 'discarded'
+          }
+        } else if (unreleased) return 'discarded'
+      }
       if (!turn || turn.offer.executionId !== input.executionId || turn.offer.leaseGeneration !== input.leaseGeneration ||
           turn.scope.ownerUserId !== scope.ownerUserId || turn.scope.actorUserId !== scope.actorUserId ||
-          !turn.claimed || turn.stopped || turn.signal.aborted || !canExecute(input.deviceId, scope) ||
-          turn.offer.expiresAt <= Date.now()) throw new WorkflowDeviceError('conflict')
-      if ((plan && turn.claim.phase !== 'plan') || (turn.claim.phase === 'plan' && status === 'success' && !plan)) {
+          turn.stopped || turn.signal.aborted || turn.offer.expiresAt <= Date.now()) {
+        return archive()
+      }
+      if (!turn.claimed || !canExecute(input.deviceId, scope) ||
+          ((plan || rejected) && turn.claim.phase !== 'plan') || (turn.claim.phase === 'plan' && result.status === 'success' && !plan)) {
         throw new WorkflowDeviceError('conflict')
       }
       turn.settling = true
@@ -241,12 +283,15 @@ export function createWorkflowDeviceBridge({
         if (!await ledger.hasReceipt(input, scope, [result])) throw new WorkflowDeviceError('conflict')
       } catch (error) {
         turn.settling = false
-        if (turn.stopReason) stop(turn, turn.stopReason)
+        if (turn.stopReason || turn.signal.aborted || turn.offer.expiresAt <= Date.now()) {
+          stop(turn, turn.stopReason ?? 'workflow_device_lease_ended')
+          return archive()
+        }
         throw error
       }
-      if (!turn.signal.aborted) turn.output.finish()
+      if (!rejected && !turn.signal.aborted) turn.output.finish()
       clear(turn, result)
-      return 'accepted'
+      return rejected ? 'plan_rejected' : 'accepted'
     },
     onLive(deviceId, frame) {
       if (frame.type === 'pet_action') {
@@ -263,6 +308,13 @@ export function createWorkflowDeviceBridge({
     },
     onConnect(deviceId) {
       observations.set(deviceId, { connectedAt: Date.now(), disconnectedAt: null })
+      onConnected?.(deviceId)
+    },
+    onDisconnect(deviceId) {
+      const observation = observations.get(deviceId)
+      if (observation && observation.disconnectedAt === null) observation.disconnectedAt = Date.now()
+      const turn = turns.get(deviceId)
+      if (turn) stop(turn, 'workflow_device_disconnected')
     },
     onRevoked(deviceId) {
       const turn = turns.get(deviceId)
@@ -346,7 +398,7 @@ export function createWorkflowDeviceBridge({
       }
       const result = await new Promise<WorkflowCompletion>(complete => {
         const turn: Turn = { deviceId, offer, leaseId: claim.leaseId, claim, scope, output: cliLiveWindow(allowsText, publish), complete, prompt,
-          claimBy: Math.min(Date.now() + 30_000, leaseExpiresAt), signal: abort, claimed: false, claiming: false,
+          claimBy: Math.min(Date.now() + 30_000, leaseExpiresAt), signal: abort, claimed: false,
           stopped: false, watchId: randomUUID(), credits: 0, nextSeq: 0 }
         turn.stop = () => stop(turn, 'workflow_device_cancelled')
         const expire = () => stop(turn, 'workflow_device_lease_expired')
@@ -389,10 +441,12 @@ export function createWorkflowDeviceBridge({
     if (!turn || turn.deviceId !== input.deviceId || !turn.prompt || turn.prompt.includes(token) || turn.claiming ||
         turn.claimBy <= Date.now() || turn.signal.aborted || !connected(turn.deviceId)) throw new WorkflowDeviceError('forbidden')
     const prompt = turn.prompt
-    turn.claiming = true
+    let finishClaim!: () => void
+    turn.claiming = new Promise<void>(resolve => { finishClaim = resolve })
     try {
       const { executionId, leaseGeneration } = turn.offer
       if (await ledger.lease(turn.claim, turn.deviceId, turn.scope) !== leaseGeneration) throw new WorkflowDeviceError('conflict')
+      await ledger.releaseBriefing(turn.claim, turn.deviceId, leaseGeneration, turn.scope)
       if (turn.stopped || Date.now() >= turn.offer.expiresAt || turn.signal.aborted ||
           !canExecute(turn.deviceId, turn.scope) || !connected(turn.deviceId)) {
         throw new WorkflowDeviceError('conflict')
@@ -411,7 +465,10 @@ export function createWorkflowDeviceBridge({
     } catch (error) {
       stop(turn, 'workflow_device_briefing_unverified')
       throw error
-    } finally { turn.claiming = false }
+    } finally {
+      delete turn.claiming
+      finishClaim()
+    }
   }
 
   function close(): Promise<void> {

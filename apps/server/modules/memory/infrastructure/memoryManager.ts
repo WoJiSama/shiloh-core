@@ -922,7 +922,7 @@ class MemoryManager {
       '你是群共享状态写入裁决器。先理解说话人此刻是否明确要求机器人保存可供以后回答或执行的稳定群内状态；只有明确要求保存时才输出条目，否则输出 []。',
       '创作故事、给小说分配角色、跑团设定、临时任务、闲聊、解释内容、引用别人或机器人说过的话，都不是长期知识教学。即使原话里出现“记住了”，只要那是转述、引用或机器人回复，也输出 []。不要把角色列表或“甲和乙”合成一条关系。',
       '若确实要求保存，把每个独立关系拆成一个原子条目。只输出 JSON 数组：别名字段 kind(alias)、alias、targetNames；成员关系字段 kind(member_definition/member_set)、subject、owner(speaker/bot/QQ号/空)、targetNames；群文件字段 kind(group_file)、subject、owner、resourceFileName；通知规则字段 kind(workflow)、condition、targetNames。targetNames 和 resourceFileName 必须逐字使用候选。',
-      '“我/我的/本人”指发言者；“你/你的/希洛”指机器人。不得编造成员、文件、关系或保存意图。'
+      '“我/我的/本人”指发言者；“你/你的/Hespera”指机器人。不得编造成员、文件、关系或保存意图。'
     ].join('\n')
     try {
       const raw = await this.extractor._callChat([

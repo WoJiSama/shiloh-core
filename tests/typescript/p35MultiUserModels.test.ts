@@ -8,7 +8,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import tls from 'node:tls'
-import { openPlatformModels } from '../../apps/server/bootstrap/platformModels.js'
+import { modelBudgetWindow, openPlatformModels } from '../../apps/server/bootstrap/platformModels.js'
 import { normalizePrivateModelEndpoint } from '../../apps/server/bootstrap/platformPrivateModelTransport.js'
 import { openPrivateModelKey } from '../../apps/server/bootstrap/standaloneModelCredentials.js'
 import { AsyncAccountControlPlane } from '../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
@@ -25,8 +25,7 @@ const instance = 'model-fixture'
 const publicKey = 'fixture-public-credential'
 const aliceKey = 'fixture-alice-credential'
 const bobKey = 'fixture-bob-credential'
-const publicBudget = 'platform-model-calls'
-const personalBudget = 'platform-personal-model-calls'
+const { publicId: publicBudget, personalId: personalBudget } = modelBudgetWindow(Date.now())
 const authorize = async () => {}
 
 const reply = (content: string) => ({ choices: [{ message: { content } }] })
@@ -60,7 +59,7 @@ test('private model documents fence changes and bind every credential to its ten
   const channelId = (await f.pool.snapshot(root)).channels[0]!.channelId
   const [stored] = await aliceModels.changePrivate(save(channelId, aliceKey), authorize)
   assert.deepEqual(stored, { channelId, baseUrl: 'https://private.example.com/v1/', model: 'personal-model',
-    enabled: true, credentialConfigured: true, revision: 1 })
+    enabled: true, credentialConfigured: true, credentialState: 'active', reason: '', cooldownUntil: 0, revision: 1 })
   assert.deepEqual(await bobModels.privateChannels(), [])
   await rootModels.changePrivate(save(channelId, bobKey), authorize)
   assert.equal((await f.pool.snapshot(root)).channels.length, 1)
@@ -154,13 +153,17 @@ test('users race for public capacity while only the caller accrues reservations,
   assert.deepEqual(await f.budgets.hourly(other, 0, Date.now(), log), [])
 })
 
-test('private HTTPS validates every DNS answer, pins the socket before request and never follows a redirect', async t => {
+test('private HTTPS streams incrementally, pins the socket before request and never follows a redirect', { timeout: 15000 }, async t => {
   const statuses = [200, 401, 302]
   let answers = [{ address: '8.8.8.8', family: 4 }]
   let peer = '8.8.8.8'
   let socketCount = 0
   let requestCount = 0
   let publicCalls = 0
+  let probeStatus = 401
+  let probes = 0
+  let finishStream: (() => void) | undefined
+  t.after(() => finishStream?.())
   const socket = (event: string) => {
     const connection = new PassThrough()
     Object.defineProperty(connection, 'remoteAddress', { value: peer })
@@ -184,16 +187,25 @@ test('private HTTPS validates every DNS answer, pins the socket before request a
     return socket('secureConnect')
   }) as unknown as typeof tls.connect)
   t.mock.method(https, 'request', ((url: URL, options: https.RequestOptions, callback: (response: unknown) => void) => {
-    requestCount++
-    assert.equal(url.href, 'https://private.example.com/v1/chat/completions')
+    const probe = options.method === 'GET'
+    if (probe) probes++
+    else requestCount++
+    assert.equal(url.href, 'https://private.example.com/v1/' + (probe ? 'models' : 'chat/completions'))
     assert.equal(new Headers(options.headers as HeadersInit).get('authorization'), 'Bearer ' + aliceKey)
     const request = new EventEmitter()
     return Object.assign(request, { end(body: string) {
-      assert.equal(JSON.parse(body).model, 'personal-model')
+      if (probe) assert.equal(body, undefined)
+      else assert.equal(JSON.parse(body).model, 'personal-model')
+      const streaming = !probe && JSON.parse(body).stream === true
       const response = new PassThrough()
-      Object.assign(response, { statusCode: statuses.shift(), headers: { location: 'https://elsewhere.example.com/' } })
+      Object.assign(response, { statusCode: probe ? probeStatus : statuses.shift(), headers: { location: 'https://elsewhere.example.com/',
+        ...(streaming ? { 'content-type': 'text/event-stream' } : {}) } })
       callback(response)
-      response.end(JSON.stringify(reply('private result')))
+      if (streaming) {
+        assert.match(new Headers(options.headers as HeadersInit).get('accept') ?? '', /text\/event-stream/u)
+        response.write('data: {"choices":[{"delta":{"content":"private result"}}]}\n\n')
+        finishStream = () => response.end('data: [DONE]\n\n')
+      } else response.end(JSON.stringify(probe ? { data: [{ id: 'personal-model' }] } : reply('private result')))
     } })
   }) as typeof https.request)
   const f = await fixture(t, async () => { publicCalls++; return Response.json(reply('shared result')) })
@@ -202,21 +214,40 @@ test('private HTTPS validates every DNS answer, pins the socket before request a
   assert.equal(await models.chat('question', f.signal), 'shared result')
   await models.changePrivate(save('alice-channel', aliceKey), authorize)
   const attempt = () => models.chat('question', f.signal)
-  assert.equal(await attempt(), 'private result')
+  const readiness = async () => models.chatReadiness(await f.pool.snapshot(root), await models.dailyBudgets())
+  assert.equal((await readiness()).hasPrivateChat, true)
+  let firstDelta!: (delta: string) => void
+  const gotDelta = new Promise<string>(resolve => { firstDelta = resolve })
+  const privateStream = models.chat('question', f.signal, [], undefined, undefined, [], firstDelta)
+  assert.equal(await gotDelta, 'private result')
+  assert.ok(finishStream)
+  finishStream()
+  assert.equal(await privateStream, 'private result')
   await assert.rejects(attempt(), /provider_rejected/u)
   await assert.rejects(attempt(), /no_route/u)
   const [channel] = await models.privateChannels()
-  await models.changePrivate(save(channel!.channelId, aliceKey, channel!.revision), authorize)
+  assert.equal(channel?.credentialState, 'disabled')
+  assert.equal(channel?.reason, 'unauthorized')
+  assert.deepEqual(await readiness(), { hasPrivateChat: false, hasPublicChat: true, privateSelected: true, chatReady: false })
+  const testKey = (expectedRevision: number) => models.changePrivate({ action: 'private-test', channelId: 'alice-channel', expectedRevision }, authorize)
+  const [rejected] = await testKey(channel!.revision)
+  assert.equal(rejected?.credentialState, 'disabled')
+  probeStatus = 200
+  const [restored] = await testKey(rejected!.revision)
+  assert.equal(restored?.credentialState, 'active')
+  assert.equal(restored?.reason, '')
+  assert.equal((await readiness()).chatReady, true)
+  assert.equal(probes, 2)
   await assert.rejects(attempt(), /provider_usage_unknown/u)
   assert.equal(publicCalls, 1)
   assert.equal(requestCount, 3)
   answers = [...answers, { address: '10.0.0.1', family: 4 }]
   await assert.rejects(attempt(), /provider_rejected/u)
-  assert.equal(socketCount, 3)
+  assert.equal(socketCount, 5)
   answers = answers.slice(0, 1)
   peer = '1.1.1.1'
   await assert.rejects(attempt(), /provider_rejected/u)
-  assert.equal(socketCount, 4)
+  assert.equal(socketCount, 6)
   assert.equal(requestCount, 3)
   assert.equal(publicCalls, 1)
   assert.deepEqual(await f.budgets.budget(root, publicBudget), { limit: 10, held: 0, used: 1 })

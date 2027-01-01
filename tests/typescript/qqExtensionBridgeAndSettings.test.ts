@@ -176,7 +176,7 @@ test('Phase 5 settings without qqKernel load with defaults and can still be save
 
   const qqKernel = {
     enabled: true, ownerPrivateEnabled: true, groupChatEnabled: true,
-    defaultGroupParticipation: 'lightweight_natural', groupCooldownMs: 45_000, wakeAliases: ['希洛', 'shiloh'],
+    defaultGroupParticipation: 'lightweight_natural', groupCooldownMs: 45_000, wakeAliases: ['Hespera'],
     defaultGroupExtensions: ['qq-media-relay', 'qq-dice'], groupPolicies: [],
   }
   const store = createFileJarvisSettingsStore({ filePath, now })

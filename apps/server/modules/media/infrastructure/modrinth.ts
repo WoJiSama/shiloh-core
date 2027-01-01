@@ -351,7 +351,7 @@ export function buildModrinthForwardItemsFromData(ranking:unknown, translations:
     `关注: ${formatNumber(item.follows)}`,
     `标签: ${item.tags.length ? item.tags.join(", ") : "无"}`,
     `英文简介: ${item.descriptionEn || "暂无官方英文简介"}`,
-    `中文翻译（希洛）: ${translations.get(item.projectId) || "翻译暂时不可用"}`,
+    `中文翻译（Hespera）: ${translations.get(item.projectId) || "翻译暂时不可用"}`,
     `项目页: ${item.pageUrl}`
   ].join("\n"))
 }
@@ -384,7 +384,7 @@ function formatModrinthCardFallback(item:NonNullable<ReturnType<typeof parseModr
     `最近更新: ${formatModrinthDate(item.dateModified)}`,
     `许可证: ${item.license || "未提供"}`,
     `英文简介: ${item.descriptionEn || "暂无官方英文简介"}`,
-    `中文翻译（希洛）: ${translated || "翻译暂时不可用"}`
+    `中文翻译（Hespera）: ${translated || "翻译暂时不可用"}`
   ].join("\n")
 }
 
@@ -428,10 +428,10 @@ export function buildModrinthBilingualReplyInstruction() {
     "【Modrinth 双语简介回复规则】",
     "这是需要完整保留字段的查询结果。系统会根据结构化结果生成每项独立的 HTML 卡面；你只输出项目块，不要调用任何图片工具或自行改写字段。",
     "最终会被发送为一条合并转发：每个模组各占一个独立聊天节点。你必须只输出项目块，禁止写任何开头、结尾、总评、推荐、追问或聊天补话。",
-    "每个项目必须按以下顺序逐项写全，不能省略、合并、改名或用‘基本都是’概括：排名、名称、作者、下载、关注、标签、英文简介、中文翻译（希洛）、项目页。排名必须直接写实际数字，例如‘排名: 第 5 名’；禁止输出字母 N、N 名、尖括号或任何占位符。",
-    "严格使用下列标记包住每个项目，5 个项目就输出 5 个完整块，标记外不得有任何文字：\n[[MODRINTH_ITEM]]\n排名: 第 1 名\n名称: ...\n作者: ...\n下载: ...\n关注: ...\n标签: ...\n英文简介: ...\n中文翻译（希洛）: ...\n项目页: ...\n[[/MODRINTH_ITEM]]",
-    "工具结果中的‘英文简介’是 Modrinth 原始资料，必须逐字保留。每个有实际英文简介的项目必须紧接着写‘中文翻译（希洛）：<忠实自然的中文翻译>’。",
-    "中文翻译只能翻译对应英文原文，不得添加官网没有写出的功能、兼容性、性能结论或推荐理由；它是希洛的翻译，不是 Modrinth 官方中文文案。",
+    "每个项目必须按以下顺序逐项写全，不能省略、合并、改名或用‘基本都是’概括：排名、名称、作者、下载、关注、标签、英文简介、中文翻译（Hespera）、项目页。排名必须直接写实际数字，例如‘排名: 第 5 名’；禁止输出字母 N、N 名、尖括号或任何占位符。",
+    "严格使用下列标记包住每个项目，5 个项目就输出 5 个完整块，标记外不得有任何文字：\n[[MODRINTH_ITEM]]\n排名: 第 1 名\n名称: ...\n作者: ...\n下载: ...\n关注: ...\n标签: ...\n英文简介: ...\n中文翻译（Hespera）: ...\n项目页: ...\n[[/MODRINTH_ITEM]]",
+    "工具结果中的‘英文简介’是 Modrinth 原始资料，必须逐字保留。每个有实际英文简介的项目必须紧接着写‘中文翻译（Hespera）：<忠实自然的中文翻译>’。",
+    "中文翻译只能翻译对应英文原文，不得添加官网没有写出的功能、兼容性、性能结论或推荐理由；它是Hespera的翻译，不是 Modrinth 官方中文文案。",
     "没有英文简介时明确写‘暂无官方英文简介’，不要编造中文简介。项目页必须保留完整 URL。不要使用 Markdown 加粗、表格或代码块。"
   ].join("\n")
 }
@@ -465,7 +465,7 @@ const MODRINTH_REQUIRED_ITEM_FIELDS = [
   /^关注\s*[:：]/m,
   /^标签\s*[:：]/m,
   /^英文简介\s*[:：]/m,
-  /^中文翻译（希洛）\s*[:：]/m,
+  /^中文翻译（Hespera）\s*[:：]/m,
   /^项目页\s*[:：]\s*https:\/\/modrinth\.com\/mod\//mi
 ]
 

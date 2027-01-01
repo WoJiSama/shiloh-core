@@ -1,5 +1,17 @@
 # 控制台迁移矩阵
 
+## 业务任务主库增量 v34 → v35
+
+v30 的 47 张、v34 的 65 张和 v35 的 74 张业务表均不含版本账本。主库 v27–v34 与独立日志库 v27 的三种方言校验值由 `tests/helpers/preV35Checksums.ts` 固定。v28 包含两张记忆表。发现旧库摘要与当前基线不一致时停止升级，保留副本核对历史结构，不改写已登记摘要。
+
+| v35 新表 | 升级与恢复要求 |
+| --- | --- |
+| `platform_roles`、`platform_user_roles`、`platform_external_clients` | 迁移只建结构。标准宿主首次启动补齐内置角色及兼容绑定。恢复停用接入方，保留现有角色和绑定 |
+| `platform_tasks`、`platform_task_attachments`、`platform_task_workflow_revisions`、`platform_task_audit_logs` | 先恢复目录用户和父任务。核对提交人复合外键、不可变列、仅追加修订和审计触发器 |
+| `platform_task_runs`、`platform_task_run_events` | 验证尝试编号唯一、单活跃运行约束和仅追加事件。恢复清除活动领取权并标记取消请求，保留原事件顺序 |
+
+在隔离副本执行 `npm run phase35:migration-replay`、`npm run phase3:services:sqlite` 和业务任务专项测试。SQLite 使用真实库。PostgreSQL 16+、MySQL 8.4+ 的离线描述符检查只覆盖迁移计划，实际部署前还需在专用空库执行 `npm run phase3:services:sql` 并核实触发器、外键、并发升级和幂等写入。下方 v34 的历史实测记录不涵盖 v35。
+
 ## v3.5 主库增量 v30 → v34
 
 基线为 `aef07b08`。增量只在 `packages/core/storage-sql/sql/infrastructure/migrations.ts` 的主库清单后追加。v27–v30 仍为 47 张业务表，升级后为 65 张，均不计版本账本。独立用量日志库继续使用自己的 v27 定义。新表以租户、主人、记录标识为主键，保留操作者、修订号、状态与更新时间，索引按主人与状态隔离。

@@ -18,7 +18,7 @@ test('the Windows companion project targets PerMonitorV2 WinForms with the four 
   const project = await readSource('ShilohCompanion.csproj')
   for (const [name, value] of [
     ['TargetFramework', 'net9.0-windows'], ['UseWindowsForms', 'true'], ['OutputType', 'WinExe'],
-    ['ApplicationHighDpiMode', 'PerMonitorV2'],
+    ['ApplicationHighDpiMode', 'PerMonitorV2'], ['AssemblyTitle', 'Hespera Companion'], ['Product', 'Hespera'],
   ]) assert.ok(project.includes(`<${name}>${value}</${name}>`), name)
   assert.match(project, /<PackageReference Include="Microsoft\.Web\.WebView2" Version="1\.0\.3179\.45"/u)
 })
@@ -68,6 +68,10 @@ test('native chrome preserves non-activating bubbles, Acrylic resizing and the c
 
 test('the launcher IPC and the tray and pet hotkey menu preserve the established entry points', async () => {
   const [program, pet] = await Promise.all([readSource('Program.cs'), readSource('PetWidgetForm.cs')])
+  assert.match(pet, /打开 Hespera Hub 控制台/u)
+  assert.match(pet, /Text = "Hespera 桌面伴侣"/u)
+  assert.match(await readSource('CompanionChatForm.cs'), /Text = "Hespera";/u)
+  assert.match(await readSource('ScreenSnipForm.cs'), /Text = "Hespera 截图";/u)
   for (const flag of ['--state-dir', '--session-file', '--show', '--stop']) assert.ok(program.includes(`"${flag}"`), flag)
   for (const name of ['Mutex', 'Ready', 'Toggle', 'Stop.{pid}']) {
     assert.ok(program.includes(`Local\\ShilohDesktopCompanion${name}`), name)

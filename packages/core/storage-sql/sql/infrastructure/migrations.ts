@@ -1,4 +1,5 @@
 import { workflowTables } from '../../../contracts/workflows.js'
+import { businessTaskTables } from '../../../contracts/businessTasks.js'
 import type { TableSpec } from '../../../contracts/persistence.js'
 import { accountTables, accountLogTables } from '../../accounts/infrastructure/accountSchema.js'
 import { executionTables } from '../../execution/infrastructure/execution.js'
@@ -29,6 +30,7 @@ export const platformMigrations: readonly Migration[] = [
   { version: 32, tables: records(['plugin_records', 'node_operations', 'attachment_records', 'butler_records', 'automation_rules', 'evaluation_records']) },
   { version: 33, tables: records(['project_repositories', 'project_workspaces', 'project_slots', 'project_operations']) },
   { version: 34, tables: records(['coordinator_children', 'coordinator_questions', 'coordinator_merges', 'coordinator_reservations']) },
+  { version: 35, tables: businessTaskTables },
 ]
 export const migratePlatform = (db: Database, mode: Mode) => migrate(db, mode, platformMigrations)
 export const migrateLog = (db: Database, mode: Mode) => migrate(db, mode, [{version:27,tables:accountLogTables}])

@@ -29,7 +29,7 @@ function extractAvatarLookupTerms(text = "", botName = "", prefixes:unknown[] = 
     for (const match of cleaned.matchAll(pattern)) {
       const term = String(match[1] || "")
         .replace(/^(?:我|你|他|她|它|ta|TA|这个|那个|这人|那人|对方|大家|群友)$/, "")
-        .replace(/^(?:帮我|给我|替我|可以|能不能|能|想要|要|希洛|看看|看下|看一下|分析|识别|描述|评价|点评|说说|讲讲)+/, "")
+        .replace(/^(?:帮我|给我|替我|可以|能不能|能|想要|要|(?:Hespera|希洛)|看看|看下|看一下|分析|识别|描述|评价|点评|说说|讲讲)+/, "")
         .replace(/[，,。.!！?？:：;；~～]+$/g, "")
         .trim()
       if (term) terms.push(term)

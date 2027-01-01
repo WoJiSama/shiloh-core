@@ -75,7 +75,7 @@ function resolveProgressBackend(config: ProgressConfig = {}) {
 export function normalizeContextualProgressReply(value = "") {
   const normalized = String(value || "")
     .replace(/```[\s\S]*?```/g, " ")
-    .replace(/^(?:assistant|希洛|进度(?:回复)?)[：:]\s*/i, "")
+    .replace(/^(?:assistant|(?:Hespera|希洛)|进度(?:回复)?)[：:]\s*/i, "")
     .replace(/[\r\n]+/g, " ")
     .replace(/\s+/g, " ")
     .replace(/^[“”"'「」『』]+|[“”"'「」『』]+$/g, "")

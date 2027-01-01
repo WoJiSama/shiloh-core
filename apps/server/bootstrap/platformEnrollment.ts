@@ -147,7 +147,7 @@ export async function platformEnrollment({
     const bundle = Buffer.from(JSON.stringify(bootstrap)).toString('base64url')
     const insecureFlag = insecureHttp() && endpoint.startsWith('http://') ? ' --allow-insecure-http' : ''
     return { bootstrap, bundle, deepLink: 'shiloh://enroll?bundle=' + bundle,
-      ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs" + insecureFlag + " --enroll-stdin <<'SHILOH'\n" + bundle + "\nSHILOH" } : {}) }
+      ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs" + insecureFlag + " --enroll-stdin <<'HESPERA'\n" + bundle + "\nHESPERA" } : {}) }
   }
   const upgradeReady = (actor?: AuthorizationContext) => {
     const endpoint = resolveEndpoint()

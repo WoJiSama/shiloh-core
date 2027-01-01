@@ -9,7 +9,7 @@ import { createHostStore, enrollHost } from '../scripts/host-agent.mjs'
 const { initializeStandardHost, openStandardHost, readStandardConfig } = await import('../dist/backend/bootstrap/standaloneStandardHost.js')
 
 test('platform transport security switch defaults off, enforces explicit confirmation, and updates live without restart', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'shiloh-transport-'))
+  const dir = mkdtempSync(join(process.env.SHILOH_TEST_PRIVATE_ROOT || tmpdir(), 'shiloh-transport-'))
   const abort = new AbortController()
   let host
   try {

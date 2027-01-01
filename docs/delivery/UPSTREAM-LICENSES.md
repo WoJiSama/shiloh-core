@@ -10,4 +10,4 @@
 | [CC Switch](https://github.com/farion1231/cc-switch) | `0a3490bcb087ac839493537a838f6dd119cc0b57` | MIT | `d7205ca3df388956995a2f1bb31c03c10a408e619e4f9588bdbd6b243bec3b1f` |
 | [Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager) | `0d7ccaf62dbc1e252640c4041af422ad00aecb38` | CC BY-NC-SA 4.0。E26 明确禁止复制和改写 | `6f0afc78b16f446941c6201dcc0a53e1d19dcb96b9fc2ccb497b1bf029aa3512` |
 
-Shiloh 以 v2.2 封板的产品目标与接口语义为输入独立设计。账号路由、配额观测、窗口合并和防震荡均须用本仓自有契约、数据和测试验证。受限项目的核对仅涉及来源、版本和许可元数据。发布评审需核查提交差异及新增依赖的真实许可证，识别出未授权来源的实现、测试、文案或资源时停止分发。
+Hespera 以 v2.2 封板的产品目标与接口语义为输入独立设计。账号路由、配额观测、窗口合并和防震荡均须用本仓自有契约、数据和测试验证。受限项目的核对仅涉及来源、版本和许可元数据。发布评审需核查提交差异及新增依赖的真实许可证，识别出未授权来源的实现、测试、文案或资源时停止分发。

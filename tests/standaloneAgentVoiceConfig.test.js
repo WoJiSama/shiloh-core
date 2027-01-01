@@ -15,16 +15,26 @@ const defaultTools = {
   deferredActions: { enabled: false, rules: [], migrationApprovals: [] },
 }
 
+const { publishStandaloneAgentConfigDatabase } = await importBilibiliHost('bootstrap/standaloneAgentConfigSources.js')
+const { nextStandaloneConfigDatabaseContent } = await importBilibiliHost('bootstrap/standaloneAgentConfigDatabase.js')
 const { readStandaloneAgentConfig } = await importBilibiliHost('bootstrap/standaloneAgentConfig.js')
 
 function fixture(t) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-voice-config-'))
+  const sqlite = process.platform === 'win32'
+  const base = sqlite ? process.env.SHILOH_TEST_PRIVATE_ROOT || process.cwd() : os.tmpdir()
+  const directory = fs.mkdtempSync(path.join(base, '.build-agent-voice-config-'))
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
   const target = { account: { platform: 'qq', namespace: 'global', id: '123456001' }, kind: 'group', id: '90001' }
-  fs.writeFileSync(path.join(directory, 'agent-bindings.yaml'), JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: target.account.id }], bindings: [{ connectionId: 'main', kind: 'group', conversationId: target.id, agentId: 'daily' }] }))
-  const file = path.join(directory, 'agent-host.yaml')
+  const bindings = JSON.stringify({ version: 1, agents: [{ id: 'daily', personaId: 'default' }], connections: [{ id: 'main', platform: 'qq', namespace: 'global', accountId: target.account.id }], bindings: [{ connectionId: 'main', kind: 'group', conversationId: target.id, agentId: 'daily' }] })
+  if (!sqlite) fs.writeFileSync(path.join(directory, 'agent-bindings.yaml'), bindings)
+  let index = 0
   return { target, read(voice, { env = {}, requireCredentials = true, extra = {} } = {}) {
-    fs.writeFileSync(file, JSON.stringify({ version: 1, instance: 'voice-config', model: { baseUrl: 'https://main.example/v1', name: 'main-model', apiKeyEnv: 'MAIN_KEY' }, connections: [{ id: 'main', url: 'ws://127.0.0.1:3001' }], ...(voice === undefined ? {} : { tools: { voice } }), ...extra }))
+    const host = JSON.stringify({ version: 1, instance: 'voice-config', model: { baseUrl: 'https://main.example/v1', name: 'main-model', apiKeyEnv: 'MAIN_KEY' }, connections: [{ id: 'main', url: 'ws://127.0.0.1:3001' }], ...(voice === undefined ? {} : { tools: { voice } }), ...extra })
+    // Legacy YAML transactions require POSIX. Exercise the supported SQLite host on Windows.
+    const file = path.join(directory, sqlite ? 'voice-' + ++index + '.sqlite' : 'agent-host.yaml')
+    if (sqlite) publishStandaloneAgentConfigDatabase(file,
+      nextStandaloneConfigDatabaseContent({ format: 'json', host, personas: undefined, bindings }), () => {})
+    else fs.writeFileSync(file, host)
     return readStandaloneAgentConfig(file, Object.defineProperties({ MAIN_KEY: 'main-key' }, Object.getOwnPropertyDescriptors(env)), { requireCredentials })
   } }
 }

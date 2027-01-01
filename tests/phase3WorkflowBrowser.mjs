@@ -348,6 +348,11 @@ try {
     return response.ok && (await response.json()).definitions.some(item => item.graph.id === 'requirements-review')
   })
   await button('grant')
+  const grantConfirm = '[role="alertdialog"] [data-testid="confirm-dialog-confirm"]'
+  await page.waitForSelector(grantConfirm, { visible: true })
+  assert.equal(await page.$eval(grantConfirm, el => el.textContent.trim()), '预授权')
+  await page.click(grantConfirm)
+  metrics.dialogs++
   const authorized = () => page.$eval(control('editor'), element => element.getAttribute('data-granted') === 'true')
   await page.waitForFunction(selector => document.querySelector(selector)?.getAttribute('data-granted') === 'true', {}, control('editor'))
   const beforeRevoke = await box(card('review'))

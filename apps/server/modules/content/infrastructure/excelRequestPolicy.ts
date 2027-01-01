@@ -13,7 +13,7 @@ const CHINESE_DIGITS = new Map([
 function normalizeText(text = "") {
   return String(text || "")
     .replace(/\[CQ:[^\]]+\]/g, " ")
-    .replace(/^\s*希洛[，,：:\s]*/i, "")
+    .replace(/^\s*(?:Hespera|希洛)[，,：:\s]*/i, "")
     .replace(/\s+/g, " ")
     .trim()
 }

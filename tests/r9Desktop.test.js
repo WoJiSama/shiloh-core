@@ -9,7 +9,7 @@ const config = read('cli_config.rs')
 const profile = read('profile.rs')
 
 test('CLI configuration is staged through a manually opened Windows tray menu', () => {
-  assert.match(main, /#\[cfg\(target_os = "windows"\)\]\s+let sync = MenuItem::with_id\(app, "sync-cli-config", "Review and sync CLI configuration"/u)
+  assert.match(main, /#\[cfg\(target_os = "windows"\)\]\s+let sync = MenuItem::with_id\(app, "sync-cli-config", "Review and sync tool settings \/ 查看并同步工具设置"/u)
   assert.match(main, /"sync-cli-config"\s*=>\s*\{\s*tauri::async_runtime::spawn\(cli_config::review\(app.clone\(\)\)\)/u)
   assert.equal([...main.matchAll(/cli_config::review/g)].length, 1)
   assert.match(config, /MB_YESNO \| MB_DEFBUTTON2 \| MB_ICONWARNING\) == IDYES/u)

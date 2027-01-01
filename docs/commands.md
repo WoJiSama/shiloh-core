@@ -22,7 +22,7 @@
 | `#群知识` | 查看本群知识绑定（谁是谁、黑话等） | 所有人 | `domains/memory/commandsApp.js listGroupKnowledge` |
 | `#删除群知识 <ID>` | 删除指定群知识 | 所有人 | `domains/memory/commandsApp.js deleteGroupKnowledge` |
 | `.表达学习 [状态|记忆|报告|总结|清空]` | 全局表达学习管理（无参数看帮助） | 仅主人 | `domains/memory/commandsApp.js globalStyleLearningCommand` |
-| `.希洛反馈 <内容>` | 对机器人说话风格提意见 | 所有人 | `domains/memory/commandsApp.js recordPersonaFeedback` |
+| `.Hespera反馈 <内容>` | 对机器人说话风格提意见 | 所有人 | `domains/memory/commandsApp.js recordPersonaFeedback` |
 
 ## 🛠 工具与MCP
 

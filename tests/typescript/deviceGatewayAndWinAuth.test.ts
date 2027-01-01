@@ -4,7 +4,7 @@ import { link, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFi
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { openStandaloneAgentConsoleAuth } from '../../apps/server/bootstrap/standaloneAgentConsoleAuth.js'
+import { PasswordQueue, reserveAttempt, openStandaloneAgentConsoleAuth } from '../../apps/server/bootstrap/standaloneAgentConsoleAuth.js'
 import type { StandaloneAgentConsoleAuth } from '../../apps/server/bootstrap/standaloneAgentConsoleAuth.js'
 import type { KernelToolContext } from '../../packages/plugin-sdk/contracts/agentKernel.js'
 import type { ActionRiskEvaluationInput, DeviceGatewayFrame, DeviceNodeGateway, DevicePairingRequest, DeviceToolDescriptor } from '../../packages/plugin-sdk/contracts/deviceGateway.js'
@@ -389,4 +389,35 @@ test('console auth rejects noncanonical paths, junctions, hard links and competi
   await assert.rejects(auth.run('setup', account, empty, authority), { code: 'conflict' })
   assert.equal(await readFile(lock, 'utf8'), 'competing writer')
   await assert.rejects(readFile(userFile), { code: 'ENOENT' })
+})
+
+test('login slot eviction prefers expired entries and never replaces a locked record', () => {
+  const at = 2_000_000
+  const entries = new Map(Array.from({length:1024}, (_,i) => [String(i), {count:1,firstAt:at,lockedUntil:at+5000}]))
+  entries.get('1')!.lockedUntil = 0
+  entries.set('900',{count:1,firstAt:0,lockedUntil:0})
+  reserveAttempt(entries, 'new', at)
+  assert.equal(entries.has('900'),false)
+  assert.ok(entries.has('0') && entries.has('1'))
+  entries.set('900',entries.get('0')!)
+  entries.get('1')!.lockedUntil = at + 1000
+  assert.throws(() => reserveAttempt(entries,'new',at))
+  assert.equal(entries.size,1024)
+  reserveAttempt(entries,'new',at+1001)
+  assert.equal(entries.has('1'),false)
+})
+
+test('password admission queues briefly, skips cancelled requests and drains on shutdown', async () => {
+  const queue = new PasswordQueue(), stop = new AbortController(), signal = new AbortController().signal
+  const releases = await Promise.all(Array.from({length:5}, () => queue.enter(signal)))
+  const cancelled = queue.enter(stop.signal), next = queue.enter(signal), waiting = queue.enter(signal)
+  stop.abort()
+  await assert.rejects(cancelled)
+  releases[0]!()
+  const release = await next
+  queue.close()
+  await assert.rejects(waiting)
+  release()
+  for (const end of releases.slice(1)) end()
+  await assert.rejects(queue.enter(signal))
 })

@@ -115,7 +115,7 @@ test('Phase 3 E2E: HTTP SSE -> L0 ServerOpsNode read + L2 one-click approval -> 
     storage,
     modelProvider,
     defaultModel: 'jarvis-e2e',
-    baseSystemPrompt: '你是希洛 Jarvis 管家。',
+    baseSystemPrompt: '你是Hespera Jarvis 管家。',
     now,
     toolResolver: ({ scope }) => scope.trustDomain === 'owner'
       ? deviceGateway.projectKernelTools({ ownerUserId, now })

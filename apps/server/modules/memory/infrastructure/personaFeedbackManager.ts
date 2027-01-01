@@ -125,14 +125,14 @@ class PersonaFeedbackManager {
 
   parseFeedbackText(msg = "") {
     return String(msg || "")
-      .replace(/^[#＃.。]\s*希洛反馈\s*/u, "")
+      .replace(/^[#＃.。]\s*(?:Hespera|希洛)反馈\s*/u, "")
       .trim()
   }
 
   async recordFeedback(e: FeedbackEvent, msg = "", source?: PersonaScope) {
-    if (!e?.isMaster) return "只有主人可以记录希洛反馈。"
+    if (!e?.isMaster) return "只有主人可以记录Hespera反馈。"
     const feedback = this.parseFeedbackText(msg)
-    if (!feedback) return "格式：.希洛反馈 太硬了 / 太啰嗦 / 这个语气好"
+    if (!feedback) return "格式：.Hespera反馈 太硬了 / 太啰嗦 / 这个语气好"
 
     const reply = this.getRecentBotReply(e, source)
     const scope = this.resolveSource(e, source) ?? feedbackSource(reply?.source)
@@ -188,7 +188,7 @@ class PersonaFeedbackManager {
       }
       return summary
     } catch (error) {
-      this.logger?.warn?.(`[希洛反馈] 读取摘要失败: ${(error instanceof Error ? error.message : String(error))}`)
+      this.logger?.warn?.(`[Hespera反馈] 读取摘要失败: ${(error instanceof Error ? error.message : String(error))}`)
       return { tags: {}, recent: [] }
     }
   }

@@ -20,7 +20,7 @@ async function fixture(t) {
   const existing=process.env.SHILOH_REVIEW_WORKSPACES
   try {
     process.env.SHILOH_REVIEW_WORKSPACES=repo.config
-    host=await openStandardHost(config,{signal:stopped.signal,onLost:()=>stopped.abort()})
+    host=await openStandardHost(config, { hostMode: 'compat', signal:stopped.signal,onLost:()=>stopped.abort()})
   } finally {
     if(existing===undefined) delete process.env.SHILOH_REVIEW_WORKSPACES
     else process.env.SHILOH_REVIEW_WORKSPACES=existing

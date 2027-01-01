@@ -69,11 +69,11 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
     getPushRouter, isQqReminderAgent, isQqMemorySyncEnabled, onOwnerEvent, voiceRenderer, resolvePersonaName, now = Date.now,
   } = options
   const getPersonaName = (): string => {
-    if (!resolvePersonaName) return 'Jarvis'
+    if (!resolvePersonaName) return 'Hespera'
     try {
-      return resolvePersonaName().trim() || '希洛'
+      return resolvePersonaName().trim() || 'Hespera'
     } catch {
-      return '希洛'
+      return 'Hespera'
     }
   }
   const webScope: UnifiedScopeKey = { trustDomain: 'owner', agentId, ...(options.scopedOwner ? { ownerUserId } : {}), scopeKind: 'owner', scopeId: `web:${defaultWebSessionId}` }
@@ -174,11 +174,11 @@ export function createJarvisOwnerBridge(options: JarvisOwnerBridgeOptions): Jarv
     async deliverOwnerEvent(event, signal, requested = false, excludeTargets) {
       if (event.agentId !== agentId) return { deliveredChannels: [], failedChannels: [], recordedInTimeline: false }
 
-      const title = cleanTitle(event.title) || 'Jarvis 通知'
+      const title = cleanTitle(event.title) || 'Hespera 通知'
       const trimmedSummary = event.summary.trim()
       const defaultText = notificationText(`[${severityLabels[event.severity]}] ${title}`, trimmedSummary)
       return deliver(defaultText, {
-        title: event.title, body: event.summary, severity: event.severity, category: event.category, deepLink,
+        title, body: event.summary, severity: event.severity, category: event.category, deepLink,
         ...(event.dedupeKey ? { dedupeKey: event.dedupeKey } : {}), occurredAt: event.occurredAt,
       }, `jarvis-event:${event.id}`, signal, event, undefined, requested, excludeTargets)
     },

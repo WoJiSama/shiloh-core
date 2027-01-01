@@ -53,3 +53,37 @@ test('connect failure, half-open recovery, end-to-end timeout, stale replies and
   await cache.close()
   assert.deepEqual(events,['redis_unavailable','redis_recovered','redis_unavailable','redis_recovered'])
 })
+
+test('Redis leases share handshake and faults but isolate keys and release only the last subscriber', async t => {
+  let sockets = 0, pings = 0, closed = 0
+  const faults: (() => void)[] = [], keys: string[] = []
+  const connect = (_url: string, fault: () => void) => {
+    sockets++
+    faults.push(fault)
+    return { async open() {}, destroy() { closed++ }, async send<T>(args: string[]) {
+      if (args[0] === 'PING') { pings++; return 'PONG' as T }
+      keys.push(args[1]!)
+      return 'OK' as T
+    } }
+  }
+  const make = (namespace: string, url = 'redis://one') => new HybridCache({namespace, url, connect, async notify() {}})
+  const a = make('tenant.alice'), b = make('tenant.bob'), c = make('tenant.c', 'redis://two')
+  t.after(async () => { await a.close(); await b.close(); await c.close() })
+  await Promise.all([a.start(), b.start(), c.start()])
+  assert.deepEqual([sockets, pings], [2, 2])
+  await a.set('same','alice',1000)
+  await b.set('same','bob',1000)
+  assert.match(keys[0]!, /:tenant\.alice:/)
+  assert.match(keys[1]!, /:tenant\.bob:/)
+  faults[0]!()
+  assert.deepEqual([a.status().state, b.status().state, c.status().state, closed], ['open','open','closed',1])
+  await Promise.all([a.start(),b.start()])
+  assert.equal(sockets,3)
+  await a.close()
+  await a.close()
+  assert.equal(closed,1)
+  await b.set('same','still running',1000)
+  assert.equal(keys.length,3)
+  await b.close()
+  assert.equal(closed,2)
+})

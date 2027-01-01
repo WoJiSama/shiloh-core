@@ -24,6 +24,43 @@ function connect(url: string, fault: () => void): CacheConnection {
     destroy() { if (client.isOpen) client.destroy() } }
 }
 
+// A lease owns one fault subscription, never the transport. Share even an
+// in-progress handshake; isolate test/custom transports from the default one.
+type Factory = NonNullable<Settings['connect']>
+interface SharedRedis {
+  socket: CacheConnection
+  ready: Promise<void>
+  subscribers: Set<() => void>
+}
+const pools = new WeakMap<Factory, Map<string, SharedRedis>>()
+function borrow(factory: Factory, url: string, onFault: () => void): CacheConnection {
+  const pool = pools.get(factory) ?? new Map<string, SharedRedis>()
+  pools.set(factory, pool)
+  let entry = pool.get(url)
+  if (!entry) {
+    const subscribers = new Set<() => void>()
+    const socket = factory(url, () => {
+      for (const listener of [...subscribers]) listener()
+    })
+    const ready = socket.open().then(async () => {
+      if (await socket.send(['PING']) !== 'PONG') throw new Error('Invalid probe')
+    })
+    entry = { socket, ready, subscribers }
+    pool.set(url, entry)
+  }
+  const leased = entry
+  leased.subscribers.add(onFault)
+  return {
+    open: () => leased.ready,
+    send: <T>(args: string[]) => leased.socket.send<T>(args),
+    destroy() {
+      if (!leased.subscribers.delete(onFault) || leased.subscribers.size) return
+      if (pool.get(url) === leased) pool.delete(url)
+      leased.socket.destroy()
+    },
+  }
+}
+
 /** Advisory state only. No permissions, access tokens, live CLI events or primary leases. */
 export class HybridCache {
   private memory = new Map<string, { value: string; expires: number }>()
@@ -83,10 +120,9 @@ export class HybridCache {
     const gen = ++this.generation
     const url = this.options.url
     const ok = await this.bounded(gen, async () => {
-      const c = (this.options.connect ?? connect)(url, () => this.fault(gen))
+      const c = borrow(this.options.connect ?? connect, url, () => this.fault(gen))
       this.conn = c
       await c.open()
-      if (await c.send(['PING']) !== 'PONG') throw new Error('Invalid probe')
       return true
     }, () => false)
     if (!ok || gen !== this.generation) return

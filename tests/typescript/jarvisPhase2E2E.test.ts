@@ -200,7 +200,7 @@ test('Phase 2 E2E: Owner Task-First suppresses all persona extensions, runs L0 N
     storage,
     modelProvider,
     defaultModel: 'test-jarvis-model',
-    baseSystemPrompt: '你是希洛。',
+    baseSystemPrompt: '你是Hespera。',
     personaPipeline,
     riskPolicy,
     now: () => nowMs,
@@ -278,7 +278,7 @@ test('Phase 2 E2E: Owner Task-First suppresses all persona extensions, runs L0 N
     scope: publicGroupScope,
     senderId: 'member-7',
     senderName: 'Bob',
-    text: '希洛晚上好呀，今天群里挺热闹',
+    text: 'Hespera晚上好呀，今天群里挺热闹',
     directlyAddressed: true,
     occurredAt: nowMs,
   })

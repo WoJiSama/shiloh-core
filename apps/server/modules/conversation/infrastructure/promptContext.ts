@@ -152,7 +152,7 @@ function resolveContextualDrawGeneration(host:PromptContextHost, input:PromptCon
       context.userContent || currentIntentText,
       1200
     )
-    if (isStatusInquiry && !quotedContext && !/(?:我|希洛|好嘞|马上|开始|这就|帮你|给你|那就).{0,40}(?:画|生成|出图|做图|捏)/i.test(recentContext)) {
+    if (isStatusInquiry && !quotedContext && !/(?:我|(?:Hespera|希洛)|好嘞|马上|开始|这就|帮你|给你|那就).{0,40}(?:画|生成|出图|做图|捏)/i.test(recentContext)) {
       return null
     }
     const drawContext = [quotedContext, recentContext].filter(Boolean).join("\n")

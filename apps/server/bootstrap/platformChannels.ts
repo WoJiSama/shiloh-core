@@ -1,6 +1,7 @@
 import type { IncomingHttpHeaders } from 'node:http'
 import type { DataScope, SqlDatabase } from '../../../packages/core/contracts/persistence.js'
-import { ChannelNodeRegistry, type ChannelApproval, type ChannelNodeHandlers,
+import { AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
+import { ChannelDeliveryError, ChannelNodeRegistry, type ChannelApproval, type ChannelNodeHandlers,
   type ChannelNotice } from '../../../packages/core/control-plane/channels/infrastructure/channelNodeRegistry.js'
 import { createRemoteChannelAdapter } from '../../../packages/core/control-plane/channels/infrastructure/remoteChannelAdapter.js'
 
@@ -79,8 +80,14 @@ export async function openPlatformChannels(options: {
       const timestamp = headers['x-shiloh-channel-timestamp']
       const signature = headers['x-shiloh-channel-signature']
       if (closed || typeof timestamp !== 'string' || typeof signature !== 'string') throw new Error('Channel request denied')
-      await registry.receive(nodeId, { timestamp, signature }, raw, AbortSignal.any([options.signal, signal]))
+      try {
+        await registry.receive(nodeId, { timestamp, signature }, raw, AbortSignal.any([options.signal, signal]))
+      } catch (error) {
+        if (error instanceof ChannelDeliveryError) throw new AgentConsoleError(error.reason === 'uncertain' ? 'commit_outcome_unknown' : 'unavailable')
+        throw error
+      }
     },
+    pruneDeliveries: () => registry.pruneDeliveries(),
     nodeIds: configs.map(config => config.nodeId),
     async notifyNode(nodeId: string, notice: ChannelNotice): Promise<'sent' | 'failed' | 'unknown'> {
       options.signal.throwIfAborted()

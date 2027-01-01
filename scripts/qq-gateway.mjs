@@ -46,7 +46,8 @@ export async function createQqGateway({ nodeId, accountId, ownerId, key, oneBotS
       headers: { ...jsonHeaders, authorization: 'Bearer ' + oneBotToken },
       body: JSON.stringify({ user_id: conversationId, message: [{ type: 'text', data: { text } }] }),
     })
-    if (!response.ok || !response.body) return null
+    if (response.status >= 500 || response.status === 408 || !response.body) throw new Error('Unknown OneBot delivery outcome')
+    if (!response.ok) return null
     const receipt = JSON.parse((await bodyOf(response.body, MAX_BYTES)).toString('utf8'))
     return receipt.status === 'ok' && receipt.retcode === 0 ? receipt.data?.message_id : null
   })
@@ -61,7 +62,7 @@ export async function createQqGateway({ nodeId, accountId, ownerId, key, oneBotS
     }
     try {
       const raw = await bodyOf(request, request.url === '/onebot' ? MAX_ONEBOT_BYTES : MAX_BYTES)
-      const signal = AbortSignal.timeout(8_000)
+      const signal = AbortSignal.timeout(request.url === '/onebot' ? 65_000 : 8_000)
       if (request.url === '/onebot') {
         // OneBot HTTP POST uses its configured event secret and signs the raw body.
         const expected = 'sha1=' + createHmac('sha1', oneBotSecret).update(raw).digest('hex')
@@ -72,9 +73,10 @@ export async function createQqGateway({ nodeId, accountId, ownerId, key, oneBotS
         const timestamp = String(now())
         const receipt = await send(callback, { method: 'POST', signal, redirect: 'error', body,
           headers: { ...jsonHeaders, 'x-shiloh-channel-timestamp': timestamp,
-            'x-shiloh-channel-signature': signature(key, 'inbound', nodeId, timestamp, body) } })
+            'x-shiloh-channel-signature': signature(key, 'inbound', nodeId, timestamp, body) } }).catch(() => undefined)
+        if (!receipt) { response.writeHead(503).end(); return }
         await receipt.body?.cancel()
-        response.writeHead(receipt.ok ? 204 : receipt.status === 403 ? 403 : 502).end()
+        response.writeHead(receipt.ok ? 204 : [403, 503].includes(receipt.status) ? receipt.status : 502).end()
         return
       }
       const timestamp = request.headers['x-shiloh-channel-timestamp']

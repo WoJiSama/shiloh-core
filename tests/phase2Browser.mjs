@@ -183,7 +183,7 @@ try {
   initializeStandardHost(configFile)
   const config=readStandaloneAgentConfig(configFile,{})
   config.console={...config.console,port:0,frontendDir:resolve('console/frontend/dist')}
-  host=await openStandardHost(config,{signal:stopped.signal,onLost:()=>stopped.abort()})
+  host=await openStandardHost(config, { hostMode: 'compat', signal:stopped.signal,onLost:()=>stopped.abort()})
   const origin='http://127.0.0.1:'+host.address.port
   const executablePath=process.env.CHROME_PATH||['C:/Program Files/Google/Chrome/Application/chrome.exe',
     'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe','/usr/bin/chromium'].find(existsSync)

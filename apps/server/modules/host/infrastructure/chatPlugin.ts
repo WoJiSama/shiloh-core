@@ -299,7 +299,7 @@ class ExamplePlugin extends ports.Plugin {
       event: "message",
       priority: 9999,
       rule: [
-        { reg: "^#希洛调试", fnc: "handleDebugDiagnostics", log: false },
+        { reg: "^#(?:Hespera|希洛)调试", fnc: "handleDebugDiagnostics", log: false },
         { reg: "^#tool\\s*(.*)", fnc: "handleTool" },
         { reg: "^#mcp\\s+重载", fnc: "reloadMCP" },
         { reg: "^#mcp\\s+列表", fnc: "listMCPTools" },
@@ -635,7 +635,7 @@ class ExamplePlugin extends ports.Plugin {
     const group=modrinthGroup(e.group)
     const nodes = (Array.isArray(items) ? items : []).filter(Boolean).map(text => ({
       user_id: ports.getBot()?.uin || e?.self_id || 0,
-      nickname: ports.getBot()?.nickname || "希洛",
+      nickname: ports.getBot()?.nickname || "Hespera",
       message: String(text)
     }))
     if (!nodes.length) return null
@@ -683,7 +683,7 @@ class ExamplePlugin extends ports.Plugin {
     logger.info(`[Modrinth] 卡面渲染完成 image=${imageCount}/${source.length} fallback=${source.length - imageCount} elapsed=${Date.now() - renderStartedAt}ms`)
     const nodes = messages.map(message => ({
       user_id: ports.getBot()?.uin || e?.self_id || 0,
-      nickname: ports.getBot()?.nickname || "希洛",
+      nickname: ports.getBot()?.nickname || "Hespera",
       message
     }))
     const forward = await group.makeForwardMsg(nodes)
@@ -1463,19 +1463,19 @@ class ExamplePlugin extends ports.Plugin {
   }
 
   // 主人调试命令:回显最近回合的提示词分层报告、路由命中轨迹与输出守卫统计。
-  // 可选参数:群号(#希洛调试 123456 只看该群;不带则看全部群的最近回合)。
+  // 可选参数:群号(#Hespera调试 123456 只看该群;不带则看全部群的最近回合)。
   async handleDebugDiagnostics(e: import('../../conversation/application/replyRendering.js').ReplyEvent & {isMaster?:boolean}) {
     if (!e.isMaster) {
       await this.sendObservedReply(e, "只有主人才能查看调试信息")
       return true
     }
-    const arg = String(e.msg || "").replace(/^#希洛调试\s*/, "").trim()
+    const arg = String(e.msg || "").replace(/^#(?:Hespera|希洛)调试\s*/, "").trim()
     const groupId = /^\d{5,12}$/.test(arg) ? arg : ""
     const limitMatch = arg.match(/(\d+)/)
     const limit = Math.min(10, Math.max(1, Number(limitMatch?.[1]) || 3))
     const text = formatTurnDiagnosticsText({ groupId, limit })
     if (text.length > 600) {
-      await this.replyLongForward(e, "希洛调试", text)
+      await this.replyLongForward(e, "Hespera调试", text)
     } else {
       await this.sendObservedReply(e, text)
     }

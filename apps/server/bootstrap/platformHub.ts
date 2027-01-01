@@ -5,6 +5,7 @@ import { createDrafts } from './platformDrafts.js'
 import { createPlatformWorkspaceService } from './platformWorkspace.js'
 import { createPlatformNodeOperations } from './platformNodeOperations.js'
 import { createPlatformTransfers } from './platformTransfers.js'
+import { workflowNeedsDispatch } from '../../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
 import { boundTargets, effectiveNode } from '../../../packages/core/control-plane/workflows/infrastructure/workflowGraph.js'
 import { platformRecords } from '../../../packages/core/storage-sql/sql/infrastructure/platformRecords.js'
 import path from 'node:path'
@@ -27,22 +28,40 @@ import { platformMemoryOperations } from './platformMemoryOperations.js'
 import { createPlatformReminders } from './platformReminders.js'
 import { flushPlatformNotices } from './platformNotifications.js'
 import { createPlatformPreferences, readPlatformNotificationPolicy } from './platformPreferences.js'
-import { createPlatformTriggers } from './platformTriggers.js'
+import { automationStatus, createPlatformTriggers } from './platformTriggers.js'
 import { createPlatformDevices } from './platformDevices.js'
 import { platformEnrollment } from './platformEnrollment.js'
 import { createPlatformCli } from './platformCli.js'
 import { digest, platformDispatch, WorkflowLive } from './platformDispatch.js'
 
+import { workOwners } from './platformWorkOwners.js'
 import { PlatformUsers } from './platformUsers.js'
+import { createBusinessTasks } from './platformBusinessTasks.js'
 import { AgentConsoleError } from '../../../packages/core/contracts/agentConsole.js'
 
 type Options = {
   legacyConsole?:boolean
+  viewIdleMs?:number
+  viewClock?:()=>number
   identity: PlatformIdentity; dataDir: string; host: Record<string,unknown>; instance: string
   personas?: unknown; bindings?: unknown
   signal: AbortSignal; onLost(): void; env?: NodeJS.ProcessEnv
 }
 const partition = 'tenant_id=? AND owner_user_id=?'
+
+class WorkflowBatchError extends AggregateError {
+  constructor(readonly failures: { stage: 'claim' | 'receipt'; cause: unknown }[]) {
+    super(failures.map(item => item.cause), 'Workflow claim or receipt failed')
+  }
+
+  // Keep the stage of each failure without persisting SQL, device or model output.
+  diagnostics() {
+    return this.failures.map(({ stage, cause }) => ({
+      stage, code: cause instanceof Error && 'code' in cause &&
+        (cause.code === 'budget_exhausted' || cause.code === 'conflict') ? cause.code : 'unavailable',
+    }))
+  }
+}
 
 // Keep the session lock separate from the migration and host-lease transactions.
 // A crashed importer leaves its marker in place until verified publication.
@@ -213,6 +232,7 @@ export async function openPlatformHub(options: Options) {
     const publicModels=await openPlatformModels({db,scope,accounts:new AsyncAccountControlPlane(pool,budgets),env,host,dataDir,instance,signal})
     const rawDevices=createPlatformDevices({db,scope,env,signal,allowsText:publicModels.allowsPublicText,
       allowInsecureHttp:()=>transportState.allowInsecureHttp,trustedProxyHost,
+      async wakeOwner(userId) { await forUser(userId) },
       async complete(claim,result,subject) {
         if (!subject || subject.tenantId!==rootScope.tenantId || subject.actorUserId!==subject.ownerUserId) throw new Error('Missing execution owner')
         const {engine}=await dispatchFor(subject.ownerUserId)
@@ -221,6 +241,8 @@ export async function openPlatformHub(options: Options) {
     drain.push(()=>rawDevices.close())
     await rawDevices.initializeControls(identity.deviceId)
     const directory=new PlatformUsers(db,rootAuth,()=>[identity.deviceId,...rawDevices.staticIds()])
+    if (!options.legacyConsole) await directory.taskAccess.initialize()
+    const businessTasks=createBusinessTasks(db,directory)
     const rawEnrollment=await platformEnrollment({db,auth,devices:rawDevices,current,selfId:identity.deviceId,
       publicOrigin:envPublicOrigin,allowInsecureHttp:()=>transportState.allowInsecureHttp,
       getPublicOrigin:()=>transportState.publicOrigin,
@@ -235,31 +257,58 @@ export async function openPlatformHub(options: Options) {
       if (!pending) {
         pending=platformDispatch(db,rootAuth.forUser(userId),identity,hostFence,budgets,Number(env.SHILOH_WORKFLOW_UNIT_BUDGET??1000))
         dispatchers.set(userId,pending)
-        pending.catch(()=>dispatchers.delete(userId))
+        pending.catch(()=>{ if (dispatchers.get(userId)===pending) dispatchers.delete(userId) })
       }
       return pending
     }
-    const views=new Map<string,{revision:number;controller:AbortController;value:ReturnType<typeof createView>}>()
+    const viewClock=options.viewClock ?? Date.now
+    const idleMs=options.viewIdleMs ?? 15*60_000
+    if (!Number.isSafeInteger(idleMs) || idleMs<1) throw new Error('Invalid user view lifetime')
+    type Entry={scheduler:AuthorizationContext;controller:AbortController;value:ReturnType<typeof createView>}
+    const views=new Map<string,Entry>()
     let running=0
+    // Rotate users one slot at a time. A full user is woken by its own next completion.
+    const waitingUsers = new Set<() => void>()
+    function pump() {
+      while (running < 8 && waitingUsers.size) {
+        const start = waitingUsers.values().next().value!
+        waitingUsers.delete(start)
+        start()
+      }
+    }
     async function createView(auth:PlatformAuthority,scheduler:AuthorizationContext,signal:AbortSignal) {
       const scope=auth.scope, keys=[scope.tenantId,scope.ownerUserId]
       const root=scope.ownerUserId===rootScope.ownerUserId
       const current=()=>hostCurrent() && !signal.aborted
+      let active=0, lastUsed=viewClock()
+      const touch=()=>{ lastUsed=viewClock() }
+      const retain=(request?:AbortSignal)=>{
+        request?.throwIfAborted()
+        active++
+        let released=false
+        const release=()=>{
+          if (released) return
+          released=true
+          request?.removeEventListener('abort',release)
+          active--
+          touch()
+        }
+        request?.addEventListener('abort',release,{once:true})
+        return release
+      }
       const documents=new ScopedDocuments(db,scope)
       const devices=rawDevices.forActor(scheduler)
       const enrollment=rawEnrollment.forActor(scheduler)
       const drain:(()=>unknown)[]=[]
-      const personalDevices=hasCapability(scheduler,'personal.devices')
-      rawDevices.resumeUser(scope.ownerUserId,personalDevices,hasCapability(scheduler,'host.ssh'))
       const integrationEnv=root?env:{}
       try {
         const memory = createSqlMemoryStorage(db,scope)
-        const notice = async (kind:string, message:string, key:string=randomUUID()) => {
+        const notice = async (kind:string, message:string, key:string=randomUUID(), failures?:ReturnType<WorkflowBatchError['diagnostics']>) => {
           const id=digest(kind+'|'+key)
           const suffix = db.dialect==='mysql' ? ' ON DUPLICATE KEY UPDATE notice_id=notice_id' :
             ' ON CONFLICT (tenant_id,owner_user_id,notice_id) DO NOTHING'
           await db.execute('INSERT INTO platform_notices (tenant_id,owner_user_id,actor_user_id,notice_id,notice_kind,payload_json,created_ms,delivered_ms) VALUES (?,?,?,?,?,?,?,0)'+suffix,
-            [...keys,scope.actorUserId,id,kind,JSON.stringify({message}),Date.now()])
+            [...keys,scope.actorUserId,id,kind,JSON.stringify({message, failures}),Date.now()])
         }
         const cache = new HybridCache({namespace:digest(JSON.stringify(keys)),...env.REDIS_URL?{url:env.REDIS_URL}:{},
           notify:e=>notice(e,e==='redis_unavailable'?'缓存已切换为本机内存，主库继续服务。':'远程缓存已恢复。')})
@@ -271,7 +320,7 @@ export async function openPlatformHub(options: Options) {
         const models = await openPlatformModels({db,scope,publicScope:rootScope,personalEnabled:hasCapability(scheduler,'personal.models'),accounts,env,host,dataDir,instance,signal})
         const conversation = createPlatformConversation({db, auth, memory, models, host, personas:options.personas, bindings:options.bindings})
         const allowsText = models.allowsText
-        const {engine,executions,executionsIn}=await dispatchFor(scope.ownerUserId)
+        const {engine,executions}=await dispatchFor(scope.ownerUserId)
         const preferences = createPlatformPreferences({documents,allowsText,resolveExperienceScope:conversation.experienceScope,async noticeItems(){
           const rows=await db.query<{notice_kind:string;created_ms:number}>(
             'SELECT notice_kind,created_ms FROM platform_notices WHERE '+partition+' AND delivered_ms>0 ORDER BY created_ms DESC LIMIT 50',keys)
@@ -280,7 +329,7 @@ export async function openPlatformHub(options: Options) {
         const policy=platformPolicy(db,auth)
         const draft=createDrafts(engine,models,policy,documents,schedule)
         const inbox=()=>platformInbox(db,scope,devices.online().length)
-        const projects=createPlatformWorkspaceService({db,env,scope,actor:scheduler,rootOwnerUserId:rootScope.ownerUserId,allowsText,contextProvider:{
+        const projects=createPlatformWorkspaceService({db,env,scope,hostFence,actor:scheduler,rootOwnerUserId:rootScope.ownerUserId,allowsText,contextProvider:{
           async getWorkspaceContext({repositoryIds,consumer}) {
             const rules='Stay within the assigned checkout. Do not expose credentials, delete user files or publish changes.'
             if (consumer?.includeExperience===false) return {rules}
@@ -303,7 +352,7 @@ export async function openPlatformHub(options: Options) {
         drain.push(()=>transfers.close())
         const enabled=async (id:string,hash:string)=>{
           const rule=await platformRecords(db,scope,'automation_rules').get<{graphHash:string}>(id)
-          return !rule || rule.state==='enabled' && rule.value.graphHash===hash
+          return automationStatus(rule,hash).approved
         }
         const cli = createPlatformCli({actor:scheduler,hostEnabled:rawDevices.hostEnabled,rootOwnerUserId:rootScope.ownerUserId,workspaceService:projects,deviceId:identity.deviceId,env,allowsText,experience:preferences.experience})
         drain.push(()=>cli.close())
@@ -311,33 +360,46 @@ export async function openPlatformHub(options: Options) {
         const jobs = new Map<string,Promise<void>>()
         const inflight = new Map<string,AbortController>()
         const triggers=createPlatformTriggers({env:integrationEnv,engine,scheduler,schedule,current,documents,enabled})
-        function schedule(runId:string) {
-          if (!current() || jobs.has(runId) || jobs.size>=4 || running>=8) return
+        const queued = new Set<string>()
+        function enqueueUser() {
+          if (current() && jobs.size < 4 && queued.size) waitingUsers.add(startNext)
+        }
+        function startNext() {
+          if (!current() || jobs.size >= 4) return
+          let runId: string | undefined
+          for (const id of queued) if (!jobs.has(id)) { runId = id; break }
+          if (!runId) return
+          queued.delete(runId)
           running++
-          const pending = advance(runId).catch(async ()=>{
-            if (current()) await notice('workflow_failure','工作流调度已暂停，请到任务中心核对。',runId).catch(()=>undefined)
-          }).finally(()=>{running--;jobs.delete(runId)})
+          const pending = advance(runId).catch(async (error:unknown) => {
+            const failures = error instanceof WorkflowBatchError ? error.diagnostics() : undefined
+            if (current()) await notice('workflow_failure','工作流调度已暂停，请到任务中心核对。',
+              failures ? JSON.stringify([runId, failures]) : runId, failures).catch(()=>undefined)
+          }).finally(() => {
+            running--
+            jobs.delete(runId)
+            enqueueUser()
+            pump()
+          })
           jobs.set(runId,pending)
+          enqueueUser()
+        }
+        function schedule(runId:string) {
+          if (!current()) return
+          // A decision can commit while the previous advance is publishing its result.
+          // Retain one additional wake in that case, without running the same ID twice.
+          queued.add(runId)
+          enqueueUser()
+          pump()
         }
         async function decide(actor:AuthorizationContext,runId:string,decision:WorkflowDecision) {
           await auth.authorize(actor,'approve',{kind:'workflow',id:runId})
-          if (decision.action==='mark_not_executed' && !decision.stepId) throw new Error('Select the unbilled execution')
           const result=await db.transaction(async tx=>{
             await auth.assertCurrent(tx,actor)
-            const run=await engine.decideTx(tx,actor,runId,decision)
-            if (decision.action==='mark_not_executed' && decision.stepId) {
-              const step=run.steps.find(s=>s.id===decision.stepId)
-              if (!step?.leaseId) throw new Error('Missing execution evidence')
-              await executionsIn(tx).reconcile({...scope,executionId:step.leaseId,now:Date.now(),source:'manual',
-                status:'failed',verifiedBy:actor.actorUserId,evidenceSha256:digest(JSON.stringify([actor.actorUserId,runId,decision]))},
-              {budget:async (sql,execution,_event,amount)=>{
-                if (amount) await budgets.settleTx(sql,scope,execution.executionId,{kind:'refunded',proof:'not_billed',nowMs:Date.now()})
-              }})
-            }
-            return run
+            return engine.decideTx(tx,actor,runId,decision)
           })
-          if (decision.action==='stop') inflight.get(runId)?.abort()
-          else schedule(runId)
+          if (decision.action==='stop' || decision.action==='settle_executed_failure') inflight.get(runId)?.abort()
+          else if (result.status !== 'STOPPED' && !result.pauseReason) schedule(runId)
           return result
         }
         const pet=createPlatformPet({db,auth,signal,devices,engine,draft,inbox,schedule,decide,conversation,allowsText})
@@ -345,10 +407,13 @@ export async function openPlatformHub(options: Options) {
         const channels = await openPlatformChannels({db,scope,signal,env:integrationEnv,handlers:{
           authorize:(principalId,request)=>auth.authenticatedOwner('channel',principalId,request),
           allowsText,
+          deliveryProblem: (nodeId,eventId,reason) => notice('channel_delivery',
+            reason==='uncertain' ? '模型调用或渠道发送结果未知，请先核对调用和消息记录。' : '渠道消息处理或发送失败，可重新投递。',
+            nodeId+'-'+eventId+'-'+reason),
           async handleMessage(text,actor,origin) {
             await auth.authorize(actor,'execute',{kind:'agent',id:identity.agentId})
             if (text.startsWith('/draft ')) {
-              const result=await draft(actor,{prompt:text.slice(7),requestId:digest(origin.messageId)})
+              const result=await draft(actor,{prompt:text.slice(7),requestId:digest(JSON.stringify(['channel', origin.nodeId, origin.address, origin.messageId]))})
               const url=new URL('/',env.SHILOH_CONSOLE_URL??'http://127.0.0.1:8787')
               url.hash='/tasks?view=workflows&draftId='+encodeURIComponent(result.graph.id)
               return result.graph.title+'\n'+url.href
@@ -495,36 +560,48 @@ export async function openPlatformHub(options: Options) {
               if(merge) {
                 const checked=await hosts.isCurrent({...lease,...rootScope,now:Date.now()})
                 if(!checked || abort.signal.aborted || !current() || Date.now()>=merge.deadline) break
-                const review=await projects.reviewSubtask({...merge,merge:true,signal:AbortSignal.any([signal,abort.signal])}).catch(()=>undefined)
+                const mergeTimeout=AbortSignal.timeout(Math.max(1,merge.deadline-Date.now()))
+                const review=await projects.reviewSubtask({...merge,merge:true,signal:AbortSignal.any([signal,abort.signal,mergeTimeout])}).catch(()=>undefined)
                 await engine.finishMerge(scheduler,runId,merge.stepId,merge.attempt,
                   review?.merged?{task:review.expectedTaskHead,child:review.expectedChildHead}:undefined)
                 continue
               }
               const batch:Promise<void>[]=[]
-              for(let i=0;i<4;i++) {
-                const observed=env.SHILOH_HOST_CLI_CONFIG || env.SHILOH_ISOLATED_CLI_ROOT ? await engine.getRun(scheduler,runId) : undefined
-                const needsSlot=observed?.steps.some(step=>{
-                  const node=effectiveNode(observed,step)
-                  return step.state==='READY' && node.target?.tool==='agy' && node.target.deviceId===identity.deviceId
-                })
-                // Inspect native processes outside SQL. A busy editor leaves the step
-                // READY for the next scheduler tick without starting a lease or billing.
-                let release=needsSlot && rawDevices.hostEnabled() ? await cli.reserveAgySlot() : undefined
-                try {
-                  const claim=await engine.claim(scheduler,runId,c=>c.workspace && !hasCapability(scheduler,'host.workspace') ? false : cli.eligible(c) ?
-                    rawDevices.hostEnabled() && (c.node.target?.tool!=='agy' || !!release) : (!c.node.coordinator && (!c.childId || c.node.target?.permission==='read-only') && c.node.target?.deviceId!==identity.deviceId && devices.eligible(c)) ||
-                      c.node.kind==='agent' && (!!c.binding || c.node.agentId===identity.agentId) && !!c.node.goal)
-                  if (!claim) break
-                  const task=execute(claim,abort.signal)
-                  if (claim.node.target?.tool==='agy' && cli.eligible(claim)) {
-                    batch.push(task.finally(release))
-                    release=undefined
-                  } else batch.push(task)
-                } finally { release?.() }
+              const errors:WorkflowBatchError['failures']=[]
+              try {
+                for(let i=0;i<4;i++) {
+                  const observed=env.SHILOH_HOST_CLI_CONFIG || env.SHILOH_ISOLATED_CLI_ROOT ? await engine.getRun(scheduler,runId) : undefined
+                  const needsSlot=observed?.steps.some(step=>{
+                    const node=effectiveNode(observed,step)
+                    return step.state==='READY' && node.target?.tool==='agy' && node.target.deviceId===identity.deviceId
+                  })
+                  // Inspect native processes outside SQL. A busy editor leaves the step
+                  // READY for the next scheduler tick without starting a lease or billing.
+                  let release=needsSlot && rawDevices.hostEnabled() ? await cli.reserveAgySlot() : undefined
+                  try {
+                    const claim=await engine.claim(scheduler,runId,c=>c.workspace && !hasCapability(scheduler,'host.workspace') ? false : cli.eligible(c) ?
+                      rawDevices.hostEnabled() && (c.node.target?.tool!=='agy' || !!release) : (!c.node.coordinator && (!c.childId || c.node.target?.permission==='read-only') && c.node.target?.deviceId!==identity.deviceId && devices.eligible(c)) ||
+                        c.node.kind==='agent' && (!!c.binding || c.node.agentId===identity.agentId) && !!c.node.goal)
+                    if (!claim) break
+                    const ownsSlot=claim.node.target?.tool==='agy' && cli.eligible(claim)
+                    const task=execute(claim,abort.signal).finally(ownsSlot ? release : undefined)
+                    if (ownsSlot) release=undefined
+                    // A later claim may still be awaiting SQL when this receipt fails.
+                    // Observe rejection now, retaining the original promise for settlement.
+                    void task.catch(()=>undefined)
+                    batch.push(task)
+                  } finally { release?.() }
+                }
+              } catch (error) {
+                errors.push({stage:'claim',cause:error})
+              } finally {
+                // Keep both the run and its scheduler slot until all started steps drain.
+                for (const result of await Promise.allSettled(batch)) {
+                  if (result.status==='rejected') errors.push({stage:'receipt',cause:result.reason})
+                }
               }
+              if (errors.length) throw new WorkflowBatchError(errors)
               if (!batch.length) break
-              const results=await Promise.allSettled(batch)
-              if(results.some(r=>r.status==='rejected')) throw new Error('Workflow receipt failed')
             }
             if (current()) await publishRun(await engine.getRun(scheduler,runId))
           } finally { inflight.delete(runId) }
@@ -532,7 +609,7 @@ export async function openPlatformHub(options: Options) {
         async function publishRun(run:WorkflowRun) {
           if(run.status==='SUCCEEDED') pet.success()
           else void pet.refresh()
-          if (run.status!=='PAUSED') return
+          if (run.status!=='PAUSED' || run.pauseReason) return
           for (const step of run.steps.filter(step=>step.state==='WAITING_APPROVAL' && !step.mergeApproved && step.waitReason!=='question')) {
             const sent=await documents.read('approval_sent',step.id)
             if (sent || !integrationEnv.SHILOH_CHANNEL_NODES) continue
@@ -550,6 +627,7 @@ export async function openPlatformHub(options: Options) {
             enqueue: notice, online: () => devices.online().length, alert: () => pet.alert(),
           })
         }
+        let approvals: Promise<void> | undefined
         let ticking:Promise<void>|undefined, lastProbe=Date.now(),pollAfter=''
         let background:Promise<void>|undefined
         let reminderTick: Promise<unknown> | undefined
@@ -565,6 +643,7 @@ export async function openPlatformHub(options: Options) {
           await flush()
           if (root && Date.now()-lastProbe>=60000) {
             lastProbe=Date.now()
+            await channels.pruneDeliveries()
             await accounts.probeDue(scope,models.probe)
           }
         }
@@ -586,21 +665,37 @@ export async function openPlatformHub(options: Options) {
               schedule((await engine.trigger(scheduler,graph.id,{requestId},hash)).id)
             }
           }
-          const pending=await db.query<{run_id:string}>("SELECT run_id FROM workflow_runs WHERE "+partition+
+          const pending=await db.query<{run_id:string;run_json:string}>("SELECT run_id,run_json FROM workflow_runs WHERE "+partition+
             " AND state_code IN ('RUNNING','PAUSED') AND run_id>? ORDER BY run_id LIMIT 8",[...keys,pollAfter])
           pollAfter=pending.length===8 ? pending[7]!.run_id : ''
-          for(const row of pending) schedule(row.run_id)
+          const waiting: WorkflowRun[] = []
+          for (const row of pending) {
+            if (jobs.has(row.run_id) || queued.has(row.run_id)) continue
+            const run = JSON.parse(row.run_json) as WorkflowRun
+            if (workflowNeedsDispatch(run, Date.now())) schedule(row.run_id)
+            else if (run.status === 'PAUSED' && !run.pauseReason) waiting.push(run)
+          }
+          // Recover missed approval notifications independently of the execution slots.
+          if (!approvals && waiting.length) {
+            approvals = Promise.allSettled(waiting.map(publishRun)).then(() => { approvals = undefined })
+          }
         }
       drain.push(async ()=>{
-        await Promise.allSettled([...jobs.values(),ticking,background,reminderTick,memoryTick])
+        waitingUsers.delete(startNext)
+        queued.clear()
+        await Promise.allSettled([...jobs.values(),ticking,background,reminderTick,memoryTick,approvals])
         if(log!==db) while((await budgets.flushUsage(scope,log))===100) { /* drain durable outbox */ }
       })
       const dispose=async()=>{ for(const action of drain.reverse()) await action() }
       return { db,auth,engine,pet,policy,transport,inbox,projects,nodes,transfers,draft,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
         jarvisSettings:preferences.settings,preferenceServices:preferences.services,github:triggers.github,observeQuota:triggers.observe,
-        schedule,decide,current,close,dialect:db.dialect,scheduler,dispose,
+        schedule,decide,current,close,dialect:db.dialect,scheduler,dispose,touch,retain,
+        idle:()=>viewClock()-lastUsed>=idleMs && !active && !transfers.active() && !pet.retain() &&
+          !jobs.size && !queued.size && !inflight.size &&
+          !ticking && !background && !reminderTick && !memoryTick && !approvals,
         poll() {
           if (!ticking && current()) ticking=tick().catch(()=>undefined).finally(()=>{ticking=undefined})
+          return ticking
         } }
       } catch (error) {
         for (const action of drain.reverse()) await Promise.resolve().then(action).catch(()=>undefined)
@@ -608,36 +703,69 @@ export async function openPlatformHub(options: Options) {
       }
     }
     const retiring=new Set<Promise<void>>()
-    function retire(userId:string) {
-      rawDevices.suspendUser(userId)
+    function retire(userId:string, suspend=true) {
+      // Idle collection must not disconnect an enrolled device.
+      if (suspend) rawDevices.suspendUser(userId)
       const previous=views.get(userId)
       if (!previous) return
       views.delete(userId)
       previous.controller.abort()
+      const dispatcher=dispatchers.get(userId)
       const cleanup=previous.value.then(view=>view.dispose()).catch(()=>undefined)
       retiring.add(cleanup)
-      void cleanup.finally(()=>retiring.delete(cleanup))
+      void cleanup.finally(()=>{
+        retiring.delete(cleanup)
+        if (!views.has(userId) && dispatchers.get(userId)===dispatcher) dispatchers.delete(userId)
+      })
+    }
+    function refresh(actor:AuthorizationContext) {
+      const userId=actor.actorUserId
+      const entry=views.get(userId)
+      const previous=entry?.scheduler
+      if (previous) {
+        if (previous.policyRevision>actor.policyRevision) throw new Error('Superseded user scope')
+        // Password and business-role changes expire sessions independently.
+        // Retain non-root views on additive grants as well. Rebuild if any
+        // permission is withdrawn or the trusted root workspace would change.
+        const additive = (previous.role===actor.role || userId!==rootScope.ownerUserId && actor.role==='owner') &&
+          hasCapability(previous,'personal.models')===hasCapability(actor,'personal.models') &&
+          hasCapability(previous,'personal.devices')===hasCapability(actor,'personal.devices') &&
+          (previous.capabilities??[]).every(cap=>actor.capabilities?.includes(cap)) &&
+          Object.entries(previous.deviceAcl??{}).every(([id,rights])=>rights.every(right=>actor.deviceAcl?.[id]?.includes(right)))
+        if (additive) {
+          if (previous.policyRevision!==actor.policyRevision || previous.grantGeneration!==actor.grantGeneration) {
+            Object.assign(previous,{role:actor.role,capabilities:actor.capabilities,deviceAcl:actor.deviceAcl,
+              policyRevision:actor.policyRevision,grantGeneration:actor.grantGeneration})
+            rawDevices.resumeUser(userId,hasCapability(actor,'personal.devices'),hasCapability(actor,'host.ssh'))
+          }
+          return entry
+        }
+        retire(userId,false)
+      }
+      rawDevices.resumeUser(userId,hasCapability(actor,'personal.devices'),hasCapability(actor,'host.ssh'))
+      return undefined
     }
     async function forActor(actor:AuthorizationContext) {
       const userId=actor.actorUserId
       const authority=rootAuth.forUser(userId)
       await db.transaction(tx=>authority.assertCurrent(tx,actor))
-      let entry=views.get(userId)
-      if (entry && entry.revision!==actor.policyRevision) { retire(userId);entry=undefined }
+      let entry=refresh(actor)
       if (!entry) {
         const controller=new AbortController()
         const lifetime=AbortSignal.any([hostSignal,controller.signal])
         const scheduler={...actor,source:'scheduler' as const,principalId:'scheduler',signal:lifetime}
-        entry={controller,revision:actor.policyRevision,value:createView(authority,scheduler,lifetime)}
+        entry={controller,scheduler,value:createView(authority,scheduler,lifetime)}
         views.set(userId,entry)
         const pending=entry
-        entry.value.catch(()=>{ if (views.get(userId)===pending) retire(userId) })
+        entry.value.catch(()=>{ if (views.get(userId)===pending) retire(userId,false) })
       }
       const view=await entry.value
       if (!view.current() || actor.signal.aborted) throw new Error('Retired user scope')
+      view.touch()
       return view
     }
-    const forUser=async(userId:string)=>forActor(await rootAuth.forUser(userId).authenticatedOwner('scheduler','scheduler',hostSignal))
+    const schedulerFor=(userId:string)=>rootAuth.forUser(userId).authenticatedOwner('scheduler','scheduler',hostSignal)
+    const forUser=async(userId:string)=>forActor(await schedulerFor(userId))
     const forDevice=async(deviceId:unknown)=>{
       const userId=typeof deviceId==='string' && rawDevices.ownerOf(deviceId)
       if (!userId) throw new AgentConsoleError('forbidden')
@@ -645,51 +773,72 @@ export async function openPlatformHub(options: Options) {
       if (!view.devices.transferAllowed(String(deviceId))) throw new AgentConsoleError('forbidden')
       return view
     }
-    const unsubscribe=directory.subscribe(userId=>{
-      retire(userId)
-      if (current()) void forUser(userId).catch(()=>undefined)
+    const unsubscribe=directory.subscribe((userId,inactive)=>{
+      if (inactive) { retire(userId); return }
+      if (!current()) return
+      const previous=views.get(userId)
+      const update=schedulerFor(userId).then(actor=>{
+        if (current() && views.get(userId)===previous && (!previous || actor.policyRevision>=previous.scheduler.policyRevision)) refresh(actor)
+      }).catch(()=>{
+        if (current() && views.get(userId)===previous && previous) retire(userId)
+      })
+      retiring.add(update)
+      void update.finally(()=>retiring.delete(update))
     })
-    async function directoryRows() {
-      return db.query<{user_id:string;disabled_ms:number}>(
-        "SELECT user_id,disabled_ms FROM identity_bindings WHERE "+partition+" AND binding_kind='console' ORDER BY user_id",keys)
-    }
+    const first=await db.one<{user_id:string;disabled_ms:number}>(
+      "SELECT user_id,disabled_ms FROM identity_bindings WHERE "+partition+" AND binding_kind='console' "+
+      'ORDER BY disabled_ms,CASE WHEN user_id=? THEN 0 ELSE 1 END,user_id LIMIT 1',[...keys,rootScope.ownerUserId])
+    if (first && Number(first.disabled_ms)) throw new Error('Frozen directory requires offline owner reactivation')
+    const primaryId=first?.user_id??rootScope.ownerUserId
     let startAt=0
     let polling:Promise<void>|undefined
     async function poll() {
-      const rows=await directoryRows()
-      if (!rows.length) rows.push({user_id:rootScope.ownerUserId,disabled_ms:0})
-      for(let i=0;i<rows.length && current();i++) {
-        const row=rows[(i+startAt)%rows.length]!
-        if (Number(row.disabled_ms)) {
-          if (views.has(row.user_id)) retire(row.user_id)
-          const {executions}=await dispatchFor(row.user_id)
-          const scope=rootAuth.forUser(row.user_id).scope
-          await executions.expireLeases({...scope,now:Date.now()})
-          if (log!==db) await budgets.flushUsage(scope,log)
-          continue
-        }
-        try { (await forUser(row.user_id)).poll() } catch { /* one unavailable user cannot stall the others */ }
+      const {owners:work,settlement}=await workOwners(db,rootAuth,Date.now(),scheduleMatches,log!==db)
+      for (const [userId,entry] of views) {
+        if (userId===primaryId || work.has(userId)) continue
+        const view=await entry.value.catch(()=>undefined)
+        if (!view || views.get(userId)!==entry) continue
+        if (view.idle()) retire(userId,false)
+        else view.poll()
       }
-      startAt=(startAt+1)%rows.length
+      work.add(primaryId)
+      const pending=[...work]
+      for (let i=0;i<pending.length && current();i++) {
+        const userId=pending[(i+startAt)%pending.length]!
+        try { (await forUser(userId)).poll() }
+        catch { settlement.add(userId) } // Membership may change after candidate selection.
+      }
+      startAt=(startAt+1)%pending.length
+      // Expire outstanding leases without authenticating or opening inactive user views.
+      for (const userId of settlement) {
+        if (!current() || views.has(userId)) continue
+        const scope=rootAuth.forUser(userId).scope
+        const outstanding=await db.one("SELECT 1 FROM sql_exec_runs WHERE "+partition+" AND execution_state IN ('queued','running') LIMIT 1",
+          [scope.tenantId,userId])
+        if (outstanding) {
+          const dispatcher=dispatchFor(userId)
+          try { await (await dispatcher).executions.expireLeases({...scope,now:Date.now()}) }
+          finally { if (!views.has(userId) && dispatchers.get(userId)===dispatcher) dispatchers.delete(userId) }
+        }
+        if (log!==db) await budgets.flushUsage(scope,log)
+      }
     }
-    const timer=setInterval(()=>{
-      if (!polling && current()) polling=poll().catch(()=>undefined).finally(()=>{polling=undefined})
-    },10000)
+    const pollUsers=()=>{
+      if (!polling && current()) polling=poll().finally(()=>{polling=undefined})
+      return polling
+    }
+    const timer=setInterval(()=>{ void pollUsers()?.catch(()=>undefined) },10000)
     timer.unref()
     drain.push(async()=>{
       clearInterval(timer)
       unsubscribe()
-      await polling
+      await polling?.catch(()=>undefined)
       for (const userId of views.keys()) retire(userId)
       await Promise.allSettled(retiring)
     })
-    const rows=await directoryRows()
-    const active=rows.filter(row=>!Number(row.disabled_ms)).map(row=>row.user_id)
-    if (rows.length && !active.length) throw new Error('Frozen directory requires offline owner reactivation')
-    const primary=await forUser(!rows.length||active.includes(rootScope.ownerUserId)?rootScope.ownerUserId:active[0]!)
-    for (const userId of active) if (userId!==primary.auth.scope.ownerUserId) await forUser(userId)
-    return {...primary,current,rootAuth,rawDevices,rawEnrollment,publicModels,directory,forActor,forDevice,forUser,
-      enrollment:{...rawEnrollment,...primary.enrollment}}
+    const primary=await forUser(primaryId)
+    return {...primary,current,rootAuth,rawDevices,rawEnrollment,publicModels,directory,businessTasks,forActor,forDevice,forUser,
+      pollUsers,activeViewCount:()=>views.size,enrollment:{...rawEnrollment,...primary.enrollment}}
   } catch (error) { await close(); throw error }
 }
 export type PlatformRuntime=Awaited<ReturnType<typeof openPlatformHub>>

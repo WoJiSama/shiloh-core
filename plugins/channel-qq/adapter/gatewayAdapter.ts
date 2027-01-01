@@ -40,7 +40,7 @@ export function createQqGatewayAdapter(accountId: string, send: (conversationId:
       try {
         const id = qqId(await send(address.conversationId, message.text, signal))
         return id ? { status: 'sent', messageId: id } : { status: 'failed' }
-      } catch { return { status: 'failed' } }
+      } catch { return { status: 'failed', uncertain: true } }
     },
   }
 }

@@ -4,6 +4,24 @@
 export type LiveGuard = ((text: string) => boolean) & { readonly maxSecretLength?: number }
 export const sensitiveCliText = /(?:bearer\s+|sk-[\w-]{8,}|eyJ[\w.-]{12,}|(?:token|password|api[_ -]?key|secret|authorization)\s*[:=]|-----BEGIN|[\p{Cf}\x00-\x08\x0b\x0c\x0e-\x1f\x7f])/iu
 
+// Only a complete plan can distinguish a monetary unit price from a token
+// assignment. Never relax incremental redaction on the strength of a prefix.
+// Keep these patterns in sync with the desktop plan guard in jobs.rs.
+const planMarker = /bearer\s|sk-|eyJ[a-z0-9_.-]{12}|api[_ -]?key|access[_ -]?token|authorization|password|secret|-----begin|[\p{Cf}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/iu
+const tokenField = /token\s*[:=]/giu
+const tokenPrice = /^token[ \t]*:[ \t]*(?:(?:US)?[$¥￥€£][ \t]*[0-9]+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?[ \t]*(?:元|美元|USD|CNY|RMB|EUR)|([0-9]+\.[0-9]+))(?:$|[\s,，。;；、)）]|\.(?:$|\s))/iu
+const priceUnit = /(?:(?:^|[^a-z0-9_])per[ \t]+|每[ \t]*(?:(?:[0-9]+[km万千]?|百万|万|千|百)[ \t]*)?(?:个[ \t]*)?)$/iu
+export function shareableWorkflowPlan(text: string) {
+  if (!text.trim() || Buffer.byteLength(text) > 8192 || planMarker.test(text)) return false
+  for (const match of text.matchAll(tokenField)) {
+    if (/[A-Za-z0-9_-]/u.test(text[match.index - 1] ?? '')) return false
+    const price = tokenPrice.exec(text.slice(match.index))
+    // A bare decimal needs an explicit rate unit, e.g. "per token: 0.01".
+    if (!price || (price[1] && !priceUnit.test(text.slice(0, match.index)))) return false
+  }
+  return true
+}
+
 export function cliLiveWindow(check: LiveGuard, publish: (text: string) => void) {
   const held: string[] = []
   let suffix = ''

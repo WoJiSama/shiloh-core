@@ -311,7 +311,7 @@ const script = String.raw`
     const expandedTools = new Set();
     const sessionResponses = new Set();
     let state = {
-      connected: false, allowScreenCapture: false, activeSessionId: 'default', personaId: 'default', personaName: '希洛',
+      connected: false, allowScreenCapture: false, activeSessionId: 'default', personaId: 'default', personaName: 'Hespera',
       mood: { mood: 'idle' }, availablePersonas: [], availableSessions: [], checkInBubblesEnabled: false, devices: [],
       pendingApprovals: [], recentTasks: [], messages: [], notifications: [], bubbles: [], avatarVersion: 0,
     };
@@ -468,7 +468,7 @@ const script = String.raw`
     }
 
     const panel = element('main', 'shell');
-    panel.setAttribute('aria-label', '希洛桌面伴侣');
+    panel.setAttribute('aria-label', 'Hespera桌面伴侣');
     const layout = element('div', 'layout');
     const header = element('header', 'header');
     const avatar = element('span', 'avatar');
@@ -522,7 +522,7 @@ const script = String.raw`
     const resourceBody = element('div', 'resource-body');
     resourceBody.setAttribute('aria-live', 'polite');
     const resourceActions = element('div', 'resource-actions');
-    const analyzeResources = button('action accent-action', '发给希洛分析', sendResources);
+    const analyzeResources = button('action accent-action', '发给Hespera分析', sendResources);
     resourceActions.append(analyzeResources);
     resourceCard.append(resourceHeading, resourceBody, resourceActions);
 
@@ -1849,7 +1849,7 @@ export const pcCompanionHtml = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cdefs%3E%3CradialGradient id='b' cx='32%25' cy='24%25' r='88%25'%3E%3Cstop offset='0%25' stop-color='%231E3368'/%3E%3Cstop offset='55%25' stop-color='%230B1328'/%3E%3Cstop offset='100%25' stop-color='%23050914'/%3E%3C/radialGradient%3E%3ClinearGradient id='s' x1='20' y1='12' x2='46' y2='52' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%23FFFFFF'/%3E%3Cstop offset='48%25' stop-color='%23FDF4DC'/%3E%3Cstop offset='100%25' stop-color='%23F2BD62'/%3E%3C/linearGradient%3E%3ClinearGradient id='o' x1='32' y1='22' x2='32' y2='42' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%2387A4DB' stop-opacity='0.42'/%3E%3Cstop offset='58%25' stop-color='%23DCE8FF' stop-opacity='0.92'/%3E%3Cstop offset='100%25' stop-color='%23F8D282'/%3E%3C/linearGradient%3E%3CclipPath id='k'%3E%3Crect width='64' height='32'/%3E%3C/clipPath%3E%3CclipPath id='f'%3E%3Crect y='32' width='64' height='32'/%3E%3C/clipPath%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23b)'/%3E%3Cg transform='rotate(-26 32 32)'%3E%3Cellipse cx='32' cy='32' rx='24.5' ry='9.5' stroke='url(%23o)' stroke-width='2.6' clip-path='url(%23k)'/%3E%3C/g%3E%3Cpath d='M32 10C32 25.5 36.5 32 50 32C36.5 32 32 38.5 32 54C32 38.5 27.5 32 14 32C27.5 32 32 25.5 32 10Z' fill='url(%23s)'/%3E%3Cg transform='rotate(-26 32 32)'%3E%3Cellipse cx='32' cy='32' rx='24.5' ry='9.5' stroke='url(%23o)' stroke-width='2.6' clip-path='url(%23f)'/%3E%3Ccircle cx='53.6' cy='36.6' r='3.4' fill='%23FAD48B'/%3E%3Ccircle cx='9.8' cy='35.8' r='2.3' fill='%23D2E4FF'/%3E%3C/g%3E%3C/svg%3E">
-  <title>希洛桌面伴侣</title>
+  <title>Hespera桌面伴侣</title>
   <script>${script}</script>
   <style>${style}</style>
 </head>

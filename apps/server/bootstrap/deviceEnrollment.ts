@@ -106,7 +106,7 @@ export function createDeviceEnrollment({ database: db, tenantId, ownerUserId, de
       .run(bootstrap.invitationId,...scope,sha(bootstrap.secret),kind,Number(preauthorizeLinux),at,bootstrap.expiresAt)
     const bundle = Buffer.from(JSON.stringify(bootstrap)).toString('base64url')
     return { bootstrap, deepLink: 'shiloh://enroll?bundle=' + bundle,
-      ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs --enroll-stdin <<'SHILOH'\n" + bundle + "\nSHILOH" } : {}) }
+      ...(preauthorizeLinux ? { command: "node scripts/host-agent.mjs --enroll-stdin <<'HESPERA'\n" + bundle + "\nHESPERA" } : {}) }
   }
   function decide(data: AgentConsoleJson) {
     const approval = data && typeof data === 'object' && 'decision' in data && data.decision === 'approve'

@@ -1,4 +1,4 @@
-# Shiloh v2 Agent 架构图谱
+# Hespera v2 Agent 架构图谱
 
 独立 Core（`shiloh-core`）由 `standaloneAgent` 在启用控制台时装配 `standaloneJarvisRuntime`。Web Hub、QQ 和配对设备通过各自入口进入同一个 `AgentKernel`，共用统一存储、工具风险策略和审批账本。宿主先确认请求身份，再选定 `agentId`、信任域和会话范围。[运行时装配](../../src/bootstrap/standaloneJarvisRuntime.ts) · [运行规则](../../RULES.md) · [安全基线](../SECURITY_BASELINE.md)
 

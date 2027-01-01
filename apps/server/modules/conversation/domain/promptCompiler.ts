@@ -85,7 +85,7 @@ function hasMeaningfulPrompt(text = "") {
   const content = compact(text)
   if (!content) return false
   const stripped = content
-    .replace(/^(希洛|小希洛|bot|机器人)[，,：:\s]*/i, "")
+    .replace(/^((?:Hespera|希洛)|小(?:Hespera|希洛)|bot|机器人)[，,：:\s]*/i, "")
     .replace(/^(帮我|给我|替我|麻烦|可以|能不能|能不能帮我|请你)?(画|生成|生图|出图|做图|修|改|编辑|看看|弄一下|处理一下)?/i, "")
     .replace(VAGUE_REFERENCE_RE, "")
     .replace(/[，。,.!！?？\s]/g, "")

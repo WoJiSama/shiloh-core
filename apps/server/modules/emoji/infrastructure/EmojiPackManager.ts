@@ -56,7 +56,7 @@ const TAG_BLACKLIST = new Set([
 
 const COMMON_QUERY_STOPWORDS = [
   "表情包", "表情", "来个", "发个", "找个", "配个", "一张", "一个",
-  "希洛", "帮我", "给我", "想要", "可以", "一下", "这种", "那种", "图片"
+  "Hespera", "希洛", "帮我", "给我", "想要", "可以", "一下", "这种", "那种", "图片"
 ]
 
 export type EmojiConfig=typeof DEFAULT_EMOJI_CONFIG & {admissionExtraAllow?:string[];admissionExtraReject?:string[];sendAsSticker?:boolean}

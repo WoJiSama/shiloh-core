@@ -134,7 +134,7 @@ export async function openLocalConsoleHost(config: Config, options: {
           providers: persistence.providers, configuration: persistence.configuration, configState: persistence.state, commits: persistence.commits }),
         ...hub.services, ...extended,
         { ...AGENT_CONSOLE_SERVICES.find(service => service.operation === 'host.readiness')!, async handle(_request, context) {
-          return { kind: 'json', value: { ready: current(), accounts: [], configuration: persistence.state(context), managedRestart: false } }
+          return { kind: 'json', value: { hostMode: 'compat', ready: current(), accounts: [], configuration: persistence.state(context), managedRestart: false } }
         } },
       ]
       services.push(createStandaloneAgentWorkspace({ bindings, auth, agents: () => config.workspaceAgents,
@@ -150,7 +150,7 @@ export async function openLocalConsoleHost(config: Config, options: {
     }
     if (!current()) throw new Error('Host authorization expired')
     diagnostics.emit({ stage: 'host', operation: 'host_start', outcome: 'succeeded' })
-    return { runtime: Object.assign(hub,{platform}), address, close, captureSessions: () => auth?.captureRestartSessions() }
+    return { hostMode: 'compat' as const, runtime: Object.assign(hub,{platform}), address, close, captureSessions: () => auth?.captureRestartSessions() }
   } catch (error) {
     await close()
     throw error

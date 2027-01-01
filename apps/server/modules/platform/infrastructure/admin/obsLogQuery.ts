@@ -6,7 +6,7 @@ export function createObsLogQuery(plugin:PluginBase){
 class ObsLogQuery extends plugin {
   constructor() {
     super({
-      name: "shiloh-plugin观测日志查询",
+      name: "Hespera 观测日志查询",
       dsc: "#观测日志 查看工具调用/路由决策/模型耗时流水",
       event: "message",
       priority: 100,

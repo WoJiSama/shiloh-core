@@ -36,7 +36,7 @@ function appendMessage(storage: UnifiedStoragePort, scope: UnifiedScopeKey, text
   return storage.working.appendMessage({
     scope, role, text, createdAt,
     senderId: role === 'assistant' ? agentId : ownerUserId,
-    senderName: role === 'assistant' ? '希洛' : '用户',
+    senderName: role === 'assistant' ? 'Hespera' : '用户',
   })
 }
 
@@ -601,7 +601,7 @@ test('memory consolidation falls back to a bounded deterministic summary on malf
     assert.equal(session.summaryThroughSeq, 7)
     assert.equal(result.newSummaryLength, session.activeSummary.length)
     assert.ok(session.activeSummary.length <= 1_200)
-    assert.match(session.activeSummary, /希洛：Latest detail to retain\.$/)
+    assert.match(session.activeSummary, /Hespera：Latest detail to retain\.$/)
     assert.deepEqual(await storage.longTerm.listEntries({ viewerScope: scope, now: at }), [])
   }
 })
@@ -625,7 +625,7 @@ test('memory consolidation coalesces concurrent requests and advances through bo
   assert.equal((await consolidator.consolidateScope(ownerScope, { now: at + hour })).processedMessages, 2)
   const session = await storage.working.getSession(ownerScope)
   assert.equal(session?.summaryThroughSeq, 5)
-  assert.equal(session?.activeSummary, '用户：First message\n希洛：Second message\n用户：Third message\n用户：Fourth message')
+  assert.equal(session?.activeSummary, '用户：First message\nHespera：Second message\n用户：Third message\n用户：Fourth message')
 })
 
 test('memory consolidation retries a stale summary version against the newer summary', async t => {

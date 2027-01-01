@@ -379,7 +379,7 @@ async function runStandaloneAgent(config: ReturnType<typeof readStandaloneAgentC
       const allows = createAgentSecretTextCheck(standaloneAgentSecrets(config, process.env))
       options.setAlertLabelCheck(allows)
       host = await openStandardHost(config, {
-        signal: stop.signal, sessions: options.sessions,
+        hostMode: config.hostMode, signal: stop.signal, sessions: options.sessions,
         onLost() { process.exitCode = 1; shutdown() },
         ...(options.alerts ? { onFailure: options.alerts.report } : {}),
         ...(options.restartOnConfigSave ? { onCommitted(revision: string) {
@@ -1340,7 +1340,7 @@ return 1`
           if (command.id === 'operations') {
             if (!context.isOperator()) return '此命令需要 QQ 负责人权限。'
             const scope = context.binding, account = platformAccountKey(scope.target.account)
-            if (command.name === '希洛调试') {
+            if (command.name === 'hespera调试' || command.name === '希洛调试') {
               if (scope.target.kind !== 'private') return '请在已绑定的负责人私聊查看账号和运行状态。'
               const readiness = host?.readiness()
               const state = readiness?.accounts.find(row => row.connectionId === scope.connectionId)?.state ?? 'unavailable'
@@ -1750,7 +1750,7 @@ return 1`
           const state = persistence.state(context)
           const visible = new Set((await directory.accounts(context)).map(row => row.connectionId))
           const readiness = host!.readiness()
-          return { kind: 'json', value: { ready: ready && readiness.ready, accounts: readiness.accounts.filter(row => visible.has(row.connectionId)),
+          return { kind: 'json', value: { hostMode: 'channels', ready: ready && readiness.ready, accounts: readiness.accounts.filter(row => visible.has(row.connectionId)),
             configuration: state, managedRestart } }
         } })
       if (managedRestart) services.push({ ...AGENT_CONSOLE_SERVICES.find(item => item.operation === 'host.restart')!, maxBodyBytes: 512,

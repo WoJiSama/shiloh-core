@@ -89,7 +89,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
   }
 
   function resolvePersonaName(deviceId: string, sessionId?: string): string {
-    return companionDisplayText(options.resolvePersonaName?.(deviceId, sessionId) ?? '', allowsText, 80) || displayText('希洛')
+    return companionDisplayText(options.resolvePersonaName?.(deviceId, sessionId) ?? '', allowsText, 80) || displayText('Hespera')
   }
 
   function isOwnerTarget(id: string): boolean {
@@ -353,7 +353,7 @@ export function createCrossDeviceOrchestrator(options: CrossDeviceOrchestratorOp
       let outcome: TurnOutcome = { status: 'failed', reply: displayText('Owner turn failed') }
       let taskId: string | undefined
       let updatedSessionId: string | undefined
-      let personaName = '希洛'
+      let personaName = 'Hespera'
       try {
         personaName = resolvePersonaName(deviceId)
         validateText(input.prompt, 32_000, 'prompt')

@@ -182,7 +182,7 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
     storage,
     modelProvider,
     defaultModel: 'jarvis-p4-e2e',
-    baseSystemPrompt: '你是希洛全设备管家。',
+    baseSystemPrompt: '你是Hespera全设备管家。',
     now,
     toolResolver: ({ scope }) => scope.trustDomain === 'owner'
       ? deviceGateway.projectKernelTools({ ownerUserId, now })
@@ -259,12 +259,12 @@ test('Phase 4 Omni-Device E2E: Voice SSE orchestrates Smart Home + PC Desktop, g
     const sessionId = 'omni-' + 'x'.repeat(123)
     const voiceRes = await api('/voice/turn', {
       sessionId,
-      transcript: '希洛，帮我打开客厅灯，顺便看看桌面文件',
+      transcript: 'Hespera，帮我打开客厅灯，顺便看看桌面文件',
       config: { requireWakeWord: true },
     })
     const voiceEvents: VoiceSessionEvent[] = []
     for await (const event of readSseJson<VoiceSessionEvent>(voiceRes)) voiceEvents.push(event)
-    assert.ok(voiceEvents.some(e => e.type === 'wake_detected' && e.wakeWord === '希洛'))
+    assert.ok(voiceEvents.some(e => e.type === 'wake_detected' && e.wakeWord === 'Hespera'))
     assert.equal(haCalls.length, 1)
     assert.deepEqual(haCalls[0], { domain: 'light', service: 'turn_on', entityId: 'light.living_room' })
     const ttsChunks = voiceEvents.filter(e => e.type === 'tts_audio_chunk')

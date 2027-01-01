@@ -1,6 +1,6 @@
 export const pluginInfo = {
   name: "shiloh-plugin",
-  title: "shiloh-plugin",
+  title: "Hespera",
   author: "@Cat-bl",
   authorLink: "https://github.com/Cat-bl",
   link: "https://github.com/Cat-bl/shiloh-plugin",

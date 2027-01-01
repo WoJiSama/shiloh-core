@@ -131,7 +131,7 @@ export function buildKernelPersonaSystemPrompt(input: KernelPersonaPromptInput):
     const renderedSystem = input.systemContent ? renderPersonaTemplate(input.systemContent, input.persona).trim() : ''
     if (renderedSystem) sections.push(renderedSystem)
   } else {
-    const fallbackName = String(input.persona?.name ?? '希洛').trim() || '希洛'
+    const fallbackName = String(input.persona?.name ?? 'Hespera').trim() || 'Hespera'
     sections.push(`你是${fallbackName}，保持自然、真诚、简洁、可靠的交流风格。`)
   }
 

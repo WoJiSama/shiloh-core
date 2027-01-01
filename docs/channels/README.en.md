@@ -1,6 +1,6 @@
 # Channel integration
 
-Shiloh uses plugin API version 2. Channels implement the independent [ChannelAdapterV1](adapter-v1.en.md) contract for messages and declarative cards. The QQ OneBot connection shares its inbound decoder with the adapter. The QQ plugin owns group and friend messages, attachments, and replies.
+Hespera uses plugin API version 2. Channels implement the independent [ChannelAdapterV1](adapter-v1.en.md) contract for messages and declarative cards. The QQ OneBot connection shares its inbound decoder with the adapter. The QQ plugin owns group and friend messages, attachments, and replies.
 
 The example channel starts disabled. Generate a random 32-byte signing key encoded as unpadded Base64URL. Give the local gateway the key in `SHILOH_CHANNEL_EXAMPLE_KEY` and the Hub origin in `SHILOH_CHANNEL_EXAMPLE_HUB`. Run `node plugins/channel-example/gateway.mjs` to start the loopback gateway on port 4100.
 

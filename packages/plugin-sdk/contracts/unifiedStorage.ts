@@ -32,6 +32,7 @@ export interface WorkingSessionRecord {
 }
 
 export interface WorkingWebSessionRecord extends WorkingSessionRecord {
+  readonly webSessionId?: string
   readonly firstUserText: string
   readonly previewText: string
 }
@@ -95,6 +96,7 @@ export interface WorkingMemoryStore {
     readonly query?: string
     readonly after?: { readonly updatedAt: number; readonly scopeId: string }
     readonly scopeId?: string
+    readonly boundScopes?: ReadonlyMap<string, { scope: UnifiedScopeKey; title?: string; createdAt: number }>
   }): Promise<WorkingWebSessionRecord[]>
   renameWebSession?(scope: UnifiedScopeKey, title: string): Promise<boolean>
   updateMessageAttachments?(scope: UnifiedScopeKey, id: string, attachmentsJson: string, ifAttachmentsJson?: string | null): Promise<void>

@@ -1045,7 +1045,7 @@ test("组队 system: add/del/ra batch check/draw/call; stat from log; who/ping",
     assert.match(stat, /调查员：检定 3 次，成功 2，大成功 1，大失败 1/)
     // who / ping
     assert.match(runtime.manager.handleWho(e, "甲 乙 丙"), /随机分配结果/)
-    assert.match(runtime.manager.handlePing(e), /pong！希洛在线/)
+    assert.match(runtime.manager.handlePing(e), /pong！Hespera在线/)
   } finally {
     runtime.cleanup()
   }

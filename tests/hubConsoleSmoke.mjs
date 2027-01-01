@@ -23,7 +23,7 @@ try {
   const config = readStandaloneAgentConfig(file,{})
   config.console = { ...config.console, port: 0 }
   const controller = new AbortController()
-  host = await openStandardHost(config,{ signal: controller.signal, onLost: () => controller.abort() })
+  host = await openStandardHost(config, { hostMode: 'compat', signal: controller.signal, onLost: () => controller.abort() })
   const endpoint = 'http://127.0.0.1:' + host.address.port
   const setup = await fetch(endpoint + '/api/auth/setup', { method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({ username:'operator',password:'offline-fixture-only-pass' }) })

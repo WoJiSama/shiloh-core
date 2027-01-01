@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
-const help = `Shiloh v2 offline agent evaluation
+const help = `Hespera v2 offline agent evaluation
 Usage: node scripts/v2-agent-eval.mjs [options]
   --help, -h      Print help without loading configuration or models
   --json          Print the JSON report to stdout

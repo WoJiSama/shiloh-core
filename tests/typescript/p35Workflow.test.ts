@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { WorkflowEngine, workflowTemplates } from '../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
+import { WorkflowEngine, workflowTemplates, workflowNeedsDispatch } from '../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
 import { convertWorkflowGraph, validateGraph, hashWorkflowValue } from '../../packages/core/control-plane/workflows/infrastructure/workflowGraph.js'
 import { openDatabase } from '../../packages/core/storage-sql/sql/infrastructure/database.js'
 import { migratePlatform } from '../../packages/core/storage-sql/sql/infrastructure/migrations.js'
@@ -8,7 +8,7 @@ import { PlatformAuthority } from '../../packages/core/storage-sql/sql/infrastru
 import { platformRecords } from '../../packages/core/storage-sql/sql/infrastructure/platformRecords.js'
 import type { WorkflowGraph, WorkflowBinding, ExecutionMode } from '../../packages/core/contracts/workflows.js'
 import { coordinatorBus } from '../../apps/server/bootstrap/coordinatorBus.js'
-import { platformPolicy, persistRun, childViews } from '../../apps/server/bootstrap/platformPolicy.js'
+import { platformPolicy, platformInbox, persistRun, childViews } from '../../apps/server/bootstrap/platformPolicy.js'
 
 const scope={tenantId:'tenant',ownerUserId:'owner',actorUserId:'owner'}
 const worker=(permission:'read-only'|'worktree'|'approve-write'='read-only',deviceId='local'):WorkflowBinding=>({
@@ -138,4 +138,72 @@ test('one coordinator consultation then escalation, owner answer and durable mer
   const retry=(await engine.claimMerge(actor,'run'))!
   await engine.finishMerge(actor,'run',retry.stepId,retry.attempt,{task:hashWorkflowValue(1),child:hashWorkflowValue(2)})
   assert.equal((await engine.claim(actor,'run'))?.node.id,'check')
+})
+
+test('model and role actions share bounded FAIL loops and PASS exits', async t => {
+  for (const binding of [{ kind: 'model', model: 'default' }, { kind: 'role', personaId: 'engineer' }] as const) {
+    for (const pass of [true, false]) await t.test(binding.kind + (pass ? ' PASS' : ' loop limit'), async tc => {
+      const spec = graph()
+      spec.lanes![1]!.binding = binding
+      spec.nodes[1]!.loopLimit = 1
+      spec.limits.maxBudget = 6
+      spec.edges = [...spec.edges, { id: 'again', from: 'job', to: 'job' }]
+      const { engine, actor, begin } = await fixture(tc, spec)
+      await begin()
+      async function complete(verdict: 'PASS' | 'FAIL') {
+        const job = (await engine.claim(actor, 'run'))!
+        assert.equal(job.node.id, 'job')
+        return engine.complete(actor, 'run', job.stepId, { leaseId: job.leaseId, status: 'success', output: { verdict } })
+      }
+      if (!pass) {
+        assert.equal((await complete('FAIL')).loopCounts.again, 1)
+        const run = await complete('FAIL')
+        assert.equal(run.loopCounts.again, 1)
+        assert.equal(run.budgetUsed, 2)
+        assert.equal(run.steps.some(s => s.nodeId === 'check'), false)
+        const waiting = run.steps.find(s => s.waitReason === 'loop_limit')!
+        assert.equal(waiting.state, 'WAITING_APPROVAL')
+        assert.equal(await engine.claim(actor, 'run'), undefined)
+        await engine.decide(actor, 'run', { action: 'add_round', stepId: waiting.id })
+      }
+      const done = await complete('PASS')
+      assert.equal(done.steps.filter(s => s.nodeId === 'job').length, pass ? 1 : 3)
+      assert.equal((await engine.claim(actor, 'run'))?.node.id, 'check')
+      assert.equal(await engine.claim(actor, 'run'), undefined)
+    })
+  }
+})
+
+test('a restarted engine reopens expired merge review for confirmation and fences the old attempt', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const spec = graph(true, 'worktree')
+  spec.limits.maxTimeMs = 600_000
+  const { engine, actor, begin, db, auth, policy } = await fixture(t, spec, 'fast')
+  await begin()
+  const parent = (await engine.claim(actor, 'run'))!
+  await engine.complete(actor, 'run', parent.stepId, {
+    status: 'success', leaseId: parent.leaseId, dispatch: [{ laneId: 'worker', goal: 'test' }],
+  })
+  const child = (await engine.claim(actor, 'run'))!
+  await engine.complete(actor, 'run', child.stepId, { status: 'success', leaseId: child.leaseId })
+  const first = (await engine.claimMerge(actor, 'run'))!
+  const restarted = new WorkflowEngine(db, { policy: policy.read, persistRun, authorizer: auth })
+  const reviewing = await restarted.getRun(actor, 'run')
+  t.mock.timers.tick(119_999)
+  assert.equal(workflowNeedsDispatch(reviewing, Date.now()), false)
+  assert.equal((await platformInbox(db, actor, 0)).pending.length, 0)
+  assert.equal(await restarted.claimMerge(actor, 'run'), undefined)
+  t.mock.timers.tick(1)
+  assert.equal(workflowNeedsDispatch(reviewing, Date.now()), true)
+  assert.equal((await platformInbox(db, actor, 0)).pending[0]?.stepId, first.stepId)
+  assert.equal(await restarted.claimMerge(actor, 'run'), undefined)
+  const reopened = await restarted.getRun(actor, 'run')
+  assert.equal(reopened.steps.find(s => s.id === first.stepId)?.mergeState, 'expired')
+  await restarted.decide(actor, 'run', { action: 'approve', stepId: first.stepId })
+  const second = (await restarted.claimMerge(actor, 'run'))!
+  assert.ok(second.attempt > first.attempt)
+  const heads = { task: hashWorkflowValue(1), child: hashWorkflowValue(2) }
+  await assert.rejects(engine.finishMerge(actor, 'run', first.stepId, first.attempt, heads), { code: 'conflict' })
+  await restarted.finishMerge(actor, 'run', second.stepId, second.attempt, heads)
+  assert.equal((await restarted.claim(actor, 'run'))?.node.id, 'check')
 })

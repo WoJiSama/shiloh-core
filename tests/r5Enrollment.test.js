@@ -31,7 +31,7 @@ test('Hub owner confirms a fresh desktop, denies replays, revokes live sessions,
   const config = readStandaloneAgentConfig(file, {})
   config.console = { ...config.console, port: 0 }
   const stopped = new AbortController()
-  const host = await openStandardHost(config, { signal: stopped.signal, onLost: () => stopped.abort() })
+  const host = await openStandardHost(config, { hostMode: 'compat', signal: stopped.signal, onLost: () => stopped.abort() })
   const sockets = []
   try {
     const endpoint = 'http://127.0.0.1:' + host.address.port
@@ -118,7 +118,7 @@ test('Hub owner confirms a fresh desktop, denies replays, revokes live sessions,
     assert.equal((await owner('/decision',{deviceId:second.deviceId,decision:'approve',verificationCode:second.verificationCode})).status,409)
     assert.equal((await owner('/invite',{kind:'Desktop',preauthorizeLinux:true})).status,400)
     const pre = await invite(true)
-    assert.match(pre.command,/--enroll-stdin/)
+    assert.match(pre.command,/--enroll-stdin <<'HESPERA'\n[\s\S]+\nHESPERA$/)
     const key = tokenFor()
     assert.equal((await call(enroll,claim(pre.bootstrap,key))).status,403)
     const linux = await good(call(enroll,claim(pre.bootstrap,key,'linux')))

@@ -120,7 +120,7 @@ async function logEvidence(path, kind, matrix) {
             op.archived.devices !== 3 || op.excluded.qq_message_processing !== 10394 ||
             op.rows.entries !== 2648 || op.rows.sessions !== 28 || op.rows.messages !== 23504 ||
             op.rows.commitments !== 28 || op.rows.innerStates !== 1) ||
-          !recovery?.ok || recovery.dialect !== 'sqlite' || !((recovery.tables === 45 && recovery.schemaVersion === 30) || (recovery.tables === 63 && recovery.schemaVersion === 34)) ||
+          !recovery?.ok || recovery.dialect !== 'sqlite' || !(recovery.tables === 74 && recovery.schemaVersion === 35) ||
           !(recovery.rows >= 23504) || !(recovery.restored.postings > 0) ||
           operations.slice(1).some(op => op.verifiedPostings !== recovery.restored.postings) ||
           ['entries','sessions','messages','commitments'].some(key => recovery.restored[key] !== operations[2].rows[key])) throw new Error()
@@ -160,7 +160,8 @@ async function logEvidence(path, kind, matrix) {
       const sameName = installed.filter(id=>prior.has(id)).length
       if (counts.length !== 2 || counts.some(row=>row.skipped) || !log.includes('offline RESP fixture') ||
           !isolated.isolated || isolated.channelQq !== 0 ||
-          !isolated.modules || sqlite.result !== 'passed' || sqlite.checks.length < 8 ||
+          !isolated.modules || sqlite.result !== 'passed' || sqlite.checks.length < 9 ||
+          !sqlite.checks.includes('business_task_schema_constraints') ||
           !sqlite.checks.includes('sqlite_online_backup_restore_integrity')) throw new Error()
       return { sha256, counts, selectedFiles, modules: isolated.modules, isolatedCore: isolated.isolatedCore, sqliteChecks: sqlite.checks.length,
         operationNames: { installed: installed.length, priorMatrix: prior.size, sameName,

@@ -722,7 +722,7 @@ export function createAgentKernel(options: AgentKernelOptions): AgentKernel {
       classification = classifyKernelTurn(input)
       // Only a new owner utterance can trigger revocation, never quotes or delegated instructions.
       if (scope.trustDomain === 'owner' && !input.delegationDepth && !resume &&
-          /^(?:请|希洛[，, ]*)?(?:先别改了|先别修改|收回权限|撤销(?:本次)?(?:任务)?授权)(?:[，,。！!\s]|$)/u.test((input.sourceMessageText ?? input.text).trim())) {
+          /^(?:请|(?:Hespera|希洛)[，, ]*)?(?:先别改了|先别修改|收回权限|撤销(?:本次)?(?:任务)?授权)(?:[，,。！!\s]|$)/u.test((input.sourceMessageText ?? input.text).trim())) {
         storage.remoteOps?.revokeTaskLeases({ ownerUserId: input.senderId, scope, now: now(),
           ...taskBinding(input), ...(input.targetDeviceId ? { deviceId: input.targetDeviceId } : {}) })
       }

@@ -1,5 +1,6 @@
 ﻿import { createHash } from 'node:crypto'
 import { AgentConsoleError, type AgentConsoleJson } from '../../../packages/core/contracts/agentConsole.js'
+import { randomUUID } from 'node:crypto'
 import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
 import type { SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import type { PlatformAuthority, ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
@@ -20,6 +21,7 @@ const roleId = (value: unknown): value is string => typeof value === 'string' &&
 export const personaLibraryKind = 'owner_personas'
 export const personaUsedKind = 'owner_persona_used'
 export const roleDocumentKind = 'conversation_role'
+export const defaultPersonaName = (agentId: string) => agentId === 'shiloh' ? 'Hespera' : agentId
 export const personaLibraryKey = (agentId: string) => createHash('sha256').update(agentId).digest('hex')
 
 export function createPersonaLibrary(documents: ScopedDocuments, auth: PlatformAuthority, source: unknown, base: Record<string, unknown>,
@@ -95,7 +97,7 @@ export function createPersonaLibrary(documents: ScopedDocuments, auth: PlatformA
     return {library,revision:stored?.revision??0}
   }
   const view = (library: PersonaLibrary, revision: number) => ({ ...library, revision: String(revision), basePersona: {
-    name: safe(base.name, 200) ? base.name : auth.agentId,
+    name: safe(base.name, 200) && base.name.trim() ? base.name : defaultPersonaName(auth.agentId),
     ...(safe(base.identity, 32768) ? { identity: base.identity } : {}), ...(safe(base.tone, 32768) ? { tone: base.tone } : {}),
   } })
   async function save(value: unknown, actor: AuthorizationContext, transaction: <T>(work: (tx: SqlExecutor) => Promise<T>) => Promise<T>,
@@ -128,5 +130,14 @@ export function createPersonaLibrary(documents: ScopedDocuments, auth: PlatformA
       return view(next, revision)
     })
   }
-  return { seed, read, async view() { const data = await read(); return view(data.library, data.revision) }, save }
+  return {
+    seed, read, async view() { const data = await read(); return view(data.library, data.revision) }, save,
+    async add(name: string, actor: AuthorizationContext, transaction: Parameters<typeof save>[2], guard: () => void) {
+      if (actor.role !== 'owner') throw new AgentConsoleError('forbidden')
+      const current = await read()
+      if (current.library.personas.some(row => String(row.name).toLowerCase() === name.toLowerCase())) throw conflict()
+      await save({ revision: String(current.revision), personas: [...current.library.personas, { id: randomUUID(), name }] },
+        actor, transaction, guard)
+    },
+  }
 }

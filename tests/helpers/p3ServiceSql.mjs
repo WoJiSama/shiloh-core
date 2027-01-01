@@ -8,6 +8,102 @@ const scene = { trustDomain: 'public', agentId: 'fixture-agent', scopeKind: 'gro
 const oldEvidence = 'synthetic-transaction-rollback'
 const keys = ['tenant_id', 'owner_user_id', 'actor_user_id', 'document_kind', 'document_id', 'revision_no', 'payload_json', 'updated_ms']
 
+async function exerciseBusinessTaskConstraints(db, tables, scope, load) {
+  const { BusinessTaskStore } = await load('modules/tasks/infrastructure/businessTaskStore.js')
+  const { taskWorkflowPolicy } = await load('modules/workflows/infrastructure/taskWorkflowHotEdit.js')
+  const rollback = new Error('Discard business task constraint fixtures')
+  const partition = (owner, tenant = scope.tenantId) => [tenant, owner, scope.actorUserId]
+  const local = partition(scope.ownerUserId)
+  const other = partition('other-owner')
+  const foreignTenant = partition(scope.ownerUserId, scope.tenantId + '-business')
+  await assert.rejects(db.transaction(async tx => {
+    const insert = (table, values, at = local, verb = 'INSERT') => {
+      const spec = tables.find(spec => spec.name === table)
+      assert(spec)
+      const columns = Object.keys(spec.fields)
+      return tx.execute(verb + ' INTO ' + table + ' (tenant_id,owner_user_id,actor_user_id,' + columns.join(',') + ') VALUES (' +
+        Array.from({length: columns.length + 3}, () => '?').join(',') + ')',
+      [...at, ...columns.map(column => values[column] ?? (spec.fields[column] === 'int' ? 0 : ''))])
+    }
+    const rejected = async (work, pattern) => {
+      await tx.execute('SAVEPOINT rejected_business_task_write')
+      try { await assert.rejects(work, pattern) }
+      finally {
+        await tx.execute('ROLLBACK TO SAVEPOINT rejected_business_task_write')
+        await tx.execute('RELEASE SAVEPOINT rejected_business_task_write')
+      }
+    }
+    const task = { task_id: 'task', submitter_user_id: 'member', idempotency_key: 'key', title: 'Original' }
+    await insert('platform_users', { user_id: 'member', user_role: 'collaborator' })
+    for (const at of [other, foreignTenant]) {
+      await rejected(() => insert('platform_tasks', task, at), /foreign key/i)
+      await insert('platform_users', { user_id: 'member', user_role: 'collaborator' }, at)
+      await insert('platform_tasks', task, at)
+    }
+    await insert('platform_tasks', task)
+    await rejected(() => insert('platform_tasks', { ...task, task_id: 'duplicate' }), /unique|duplicate/i)
+    const whereTask = ' WHERE tenant_id=? AND owner_user_id=? AND task_id=?'
+    const whereRun = ' WHERE tenant_id=? AND owner_user_id=? AND run_id=?'
+    const taskKey = [...local.slice(0, 2), 'task']
+    const runKey = [...local.slice(0, 2), 'run']
+    const protectedMutation = /Protected business task mutation/
+    await rejected(() => tx.execute("UPDATE platform_tasks SET title='replacement'" + whereTask, taskKey), protectedMutation)
+    await rejected(() => tx.execute("UPDATE platform_tasks SET subject_ref_json='{}'" + whereTask, taskKey), protectedMutation)
+    await rejected(() => tx.execute("UPDATE platform_tasks SET subject_ref_hash='changed'" + whereTask, taskKey), protectedMutation)
+    await rejected(() => tx.execute('DELETE FROM platform_tasks' + whereTask, taskKey), protectedMutation)
+    await rejected(() => tx.execute('DELETE FROM platform_users WHERE tenant_id=? AND owner_user_id=? AND user_id=?',
+      [...local.slice(0, 2), 'member']), /foreign key/i)
+    assert.equal(await tx.execute("UPDATE platform_tasks SET status_code='RUNNING'" + whereTask, taskKey), 1)
+    const run = { run_id: 'run', task_id: 'task', attempt: 1, status_code: 'QUEUED' }
+    await insert('platform_task_runs', run)
+    await insert('platform_task_runs', { ...run, status_code: 'RUNNING' }, other)
+    for (const status_code of ['QUEUED', 'RUNNING', 'WAITING_APPROVAL']) {
+      await rejected(() => insert('platform_task_runs', { ...run, run_id: 'rival', attempt: 2, status_code }), /unique|duplicate/i)
+    }
+    await rejected(() => insert('platform_task_runs', { ...run, run_id: 'rival', status_code: 'FAILED' }), /unique|duplicate/i)
+    await insert('platform_task_runs', { ...run, run_id: 'terminal', attempt: 2, status_code: 'FAILED' })
+    await rejected(() => tx.execute("UPDATE platform_task_runs SET status_code='RUNNING'" + whereRun,
+      [...local.slice(0, 2), 'terminal']), /unique|duplicate/i)
+    await tx.execute("UPDATE platform_task_runs SET status_code='FAILED'" + whereRun, runKey)
+    await insert('platform_task_runs', { ...run, run_id: 'next', attempt: 3, status_code: 'WAITING_APPROVAL' })
+    const event = { run_id: 'run', seq: 1 }
+    await insert('platform_task_run_events', event)
+    await rejected(() => tx.execute('UPDATE platform_task_run_events SET created_ms=1' + whereRun, runKey), protectedMutation)
+    await rejected(() => tx.execute('DELETE FROM platform_task_run_events' + whereRun, runKey), protectedMutation)
+    await rejected(() => tx.execute('DELETE FROM platform_task_runs' + whereRun, runKey), /foreign key/i)
+    if (db.dialect !== 'postgres') {
+      const replace = db.dialect === 'mysql' ? 'REPLACE' : 'INSERT OR REPLACE'
+      await rejected(() => insert('platform_task_run_events', event, local, replace), protectedMutation)
+      // Use an independent task with no run references so the delete guard decides the result.
+      const standalone = { ...task, task_id: 'standalone', idempotency_key: 'standalone' }
+      await insert('platform_tasks', standalone)
+      await rejected(() => insert('platform_tasks', standalone, local, replace), protectedMutation)
+    }
+    // Use the production insert, including diagnostics after MySQL INSERT IGNORE.
+    // Roll back the entire fixture instead of disabling triggers or deleting history.
+    await insert('identity_bindings', { binding_id: 'member', user_id: 'member', binding_kind: 'console' })
+    const repository = new BusinessTaskStore(tx, scope, taskWorkflowPolicy)
+    const actor = { userId: 'member', permissions: ['tasks.submit', 'tasks.read.own'] }
+    const request = { title: '中文🍀', subject_ref: { id: 42, type: 'case' }, workflowGraph: {
+      id: 'simple', title: 'Example', limits: { maxSteps: 2, maxTimeMs: 1000, maxBudget: 0 },
+      nodes: [{ id: 'start', kind: 'trigger', label: 'Start' }, { id: 'end', kind: 'finish', label: 'End' }],
+      edges: [{ id: 'next', from: 'start', to: 'end' }],
+    } }
+    const first = await repository.submit(actor, request, 'client-123')
+    assert.equal(first.created, true)
+    assert.equal(first.task.run.status, 'QUEUED')
+    const replay = await repository.submit(actor, { ...request, subject_ref: { type: 'case', id: 42 } }, 'client-123')
+    assert.deepEqual(replay, { created: false, task: first.task })
+    await assert.rejects(repository.submit(actor, { ...request, title: 'Changed' }, 'client-123'), { code: 'idempotency_key_conflict' })
+    const firstKey = [...local.slice(0, 2), first.task.taskId]
+    for (const table of ['platform_task_workflow_revisions', 'platform_task_audit_logs']) {
+      await rejected(() => tx.execute('UPDATE ' + table + ' SET created_ms=1' + whereTask, firstKey), protectedMutation)
+      await rejected(() => tx.execute('DELETE FROM ' + table + whereTask, firstKey), protectedMutation)
+    }
+    throw rollback
+  }), error => error === rollback)
+}
+
 export async function runSqlContract({ load, check, temporary, url }) {
   const [sql, migrations, memory, account, execution, sdk] = await Promise.all([
     load('modules/sql/infrastructure/database.js'), load('modules/sql/infrastructure/migrations.js'),
@@ -32,8 +128,8 @@ export async function runSqlContract({ load, check, temporary, url }) {
     })
     await check('migration_plan_apply_verify', async () => {
       const plan = await migrations.migratePlatform(db, 'plan')
-      assert.equal(plan.latest, 34)
-      assert.deepEqual(plan.pending, [27, 28, 29, 30, 31, 32, 33, 34].slice(8 - plan.pending.length))
+      assert.equal(plan.latest, 35)
+      assert.deepEqual(plan.pending, [27, 28, 29, 30, 31, 32, 33, 34, 35].slice(9 - plan.pending.length))
       // On a fresh contract database exercise both sides of the shipped upgrade.
       // Existing disposable databases may already contain some or all revisions.
       let before
@@ -44,10 +140,10 @@ export async function runSqlContract({ load, check, temporary, url }) {
         assert.equal(before.length,4)
         await db.execute('INSERT INTO platform_documents ('+keys.join(',')+') VALUES (?,?,?,?,?,?,?,?)',
           [...partition,scope.actorUserId,'phase35','retained',1,JSON.stringify({value:'保留🍀'}),Date.now()])
-        assert.deepEqual((await migrations.migratePlatform(db,'plan')).pending,[31,32,33,34])
+        assert.deepEqual((await migrations.migratePlatform(db,'plan')).pending,[31,32,33,34,35])
       }
       const applied = await Promise.all([migrations.migratePlatform(db, 'apply'), migrations.migratePlatform(db, 'apply')])
-      assert.equal(applied[0].pending.length + applied[1].pending.length,before?4:plan.pending.length)
+      assert.equal(applied[0].pending.length + applied[1].pending.length,before?5:plan.pending.length)
       assert.deepEqual((await migrations.migratePlatform(db, 'verify')).pending, [])
       if(before) {
         assert.deepEqual(await db.query('SELECT schema_no,digest_hex FROM shiloh_schema_versions WHERE schema_no<=30 ORDER BY schema_no'),before)
@@ -58,28 +154,38 @@ export async function runSqlContract({ load, check, temporary, url }) {
           [...partition,'phase35','retained']),1)
       }
       const rows = await db.query('SELECT schema_no FROM shiloh_schema_versions ORDER BY schema_no')
-      assert.deepEqual(rows.map(row => Number(row.schema_no)), [27, 28, 29, 30, 31, 32, 33, 34])
+      assert.deepEqual(rows.map(row => Number(row.schema_no)), [27, 28, 29, 30, 31, 32, 33, 34, 35])
     })
+    await check('business_task_schema_constraints', () =>
+      exerciseBusinessTaskConstraints(db, [...migrations.platformMigrations[0].tables, ...migrations.platformMigrations[8].tables], scope, load))
     if (db.dialect === 'mysql') {
       await check('mysql_utf8mb4_transactional_probe', () => db.exclusive(tx => sql.checkMysql(tx)))
       await check('mysql_ddl_reentry_after_partial_apply', async () => {
-        const name = 'p3_contract_' + randomUUID().replaceAll('-', '')
-        const migrations = [{ version: 27, tables: [{ name, fields: { record_id: 'id', counter_no: 'int' },
-          key: ['record_id'], indexes: [['counter_no']] }] }]
+        const name = 'p3_contract_' + randomUUID().replaceAll('-', '').slice(0, 24)
+        const migrations = [{ version: 27, tables: [{ name, fields: { record_id: 'id', counter_no: 'int', status_code: 'id' },
+          key: ['record_id'], indexes: [['counter_no']], immutableColumns: ['record_id'],
+          uniqueIndexes: [{ columns: ['counter_no'], whereIn: { column: 'status_code', values: ['QUEUED','RUNNING'] } }] }] }]
         const ledger = 'p3_contract_ledger_' + name.slice(-20)
         const { migrate } = await load('modules/sql/infrastructure/schema.js')
+        const interrupted = new Error('Synthetic interruption after partial MySQL DDL')
+        let interrupt = true
         // Isolate only the ledger name for this synthetic schema failure/recovery exercise.
         const scratch = { dialect: db.dialect, exclusive: (work, ...options) => db.exclusive(tx => {
           const route = text => text.replaceAll('shiloh_schema_versions', ledger)
           const bind = values => values?.map(value => value === 'shiloh_schema_versions' ? ledger : value)
           return work({ ...tx, one: (text, values) => tx.one(route(text), bind(values)),
             query: (text, values) => tx.query(route(text), bind(values)),
-            execute: (text, values) => tx.execute(route(text), bind(values)) })
+            execute: (text, values) => {
+              if (interrupt && text.startsWith('CREATE TRIGGER ' + name + '_bd ')) {
+                interrupt = false
+                throw interrupted
+              }
+              return tx.execute(route(text), bind(values))
+            } })
         }, ...options) }
         try {
-          await db.execute('CREATE TABLE ' + name + ' (tenant_id VARCHAR(128) NOT NULL, owner_user_id VARCHAR(128) NOT NULL, ' +
-            'actor_user_id VARCHAR(128) NOT NULL, record_id VARCHAR(128) NOT NULL, counter_no BIGINT NOT NULL, ' +
-            'PRIMARY KEY (tenant_id,owner_user_id,record_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin')
+          assert.deepEqual((await migrate(scratch, 'plan', migrations)).pending, [27])
+          await assert.rejects(migrate(scratch, 'apply', migrations), error => error === interrupted)
           assert.deepEqual((await migrate(scratch, 'plan', migrations)).pending, [27])
           assert.deepEqual((await migrate(scratch, 'apply', migrations)).pending, [27])
           assert.deepEqual((await migrate(scratch, 'verify', migrations)).pending, [])
@@ -201,7 +307,8 @@ export async function runSqlContract({ load, check, temporary, url }) {
       try {
         if (url) {
           // Table names come from the fixed repository schema. Only the synthetic tenant is removed.
-          for (const table of migrations.platformMigrations.flatMap(migration => migration.tables).reverse()) {
+          for (const table of migrations.platformMigrations.filter(migration => migration.version < 35)
+            .flatMap(migration => migration.tables).reverse()) {
             await db.execute('DELETE FROM ' + table.name + ' WHERE tenant_id=?', [scope.tenantId])
           }
         }

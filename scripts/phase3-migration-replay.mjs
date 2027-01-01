@@ -76,9 +76,9 @@ try {
     const archive = path.join(root, instance + '.backup.json')
     const backup = await runPlatformRecovery(['backup', '--offline', '--snapshot', archive,
       ...(!service ? ['--file', database] : [])], { env })
-    assert.equal(backend.migrations.platformMigrations.filter(row => row.version <= 30).flatMap(row => row.tables).length, 45)
-    assert.equal(backup.schemaVersion, 34)
-    assert.equal(backup.tables, 63)
+    assert.equal(backend.migrations.platformMigrations.filter(row => row.version <= 30).flatMap(row => row.tables).length, 47)
+    assert.equal(backup.schemaVersion, 35)
+    assert.equal(backup.tables, 74)
     assert.ok(backup.rows >= expected.entries + expected.messages + results.operations.at(-1).verifiedPostings)
     assert.deepEqual(await runPlatformRecovery(['verify', '--snapshot', archive], { env }), backup)
     const restoredFile = path.join(root, instance + '.restored.sqlite')

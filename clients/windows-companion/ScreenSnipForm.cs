@@ -28,7 +28,7 @@ internal sealed class ScreenSnipForm : Form
         hintArea.Offset(-virtualBounds.X, -virtualBounds.Y);
         desktop = CopyDesktop(virtualBounds);
 
-        Text = "希洛截图";
+        Text = "Hespera 截图";
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         TopMost = true;

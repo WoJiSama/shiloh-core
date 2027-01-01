@@ -63,7 +63,7 @@ function wsRequire(name) {
 }
 const WebSocket = wsRequire('./websocket')
 `
-  const source = `// Shiloh headless daemon, including the ws ${installed.version} client.\n/*\n${license}*/\n` +
+  const source = `// Hespera headless daemon, including the ws ${installed.version} client.\n/*\n${license}*/\n` +
     imports + '\n' + host.replace(wsImport, () => loader)
   const artifact = Buffer.from(source)
   if (!artifact.length || artifact.length > artifactLimit) throw new Error('Headless artifact exceeds release limit')

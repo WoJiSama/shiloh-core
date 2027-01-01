@@ -1,4 +1,4 @@
-# Develop and contribute to Shiloh
+# Develop and contribute to Hespera
 
 [简体中文](CONTRIBUTING.md) · [Home](README.en.md)
 

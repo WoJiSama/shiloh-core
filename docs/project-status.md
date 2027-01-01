@@ -68,7 +68,7 @@
 
 Linux 隔离环境的配置与模型用例 94 项和启动用例 9 项通过。启动测试使用实际 Redis、宿主和控制台，外部平台使用模拟服务。详见[工作流审计](audits/agent-workflow-2026-12-19.md)、[请求重放和回滚说明](audits/agent-replay.md)及[模型凭据备份要求](../console/README.md#独立-core-模型配置)。
 
-## 2026-12-06 · Shiloh v2 Agent 专项优化（WP1–WP7）
+## 2026-12-06 · Hespera v2 Agent 专项优化（WP1–WP7）
 
 本地工作区交付了统一 SQLite 记忆与归属校验、`AgentKernel` 回合和审批加固、通用扩展及跨设备委派、QQ 自然参与和静默退出、管家追踪与自省简报，以及 Turn Trace、离线评估和文档对齐。模块入口和边界见架构图谱。[架构图谱](architecture/shiloh-v2-agent-architecture.md) · [专项路线](roadmap/shiloh-v2-master-plan.md)
 
@@ -153,7 +153,7 @@ Core 检索评估的运行方法、指标和证据边界见[语义检索离线�
 | 入口 | 负责内容 |
 | --- | --- |
 | 本页 | 当前实现、部署、验证边界与尚未完成事项；状态变化时直接更新对应条目 |
-| [Shiloh v2 架构图谱](architecture/shiloh-v2-agent-architecture.md) | 活跃内核、统一存储、渠道与工具、管家后台、历史兼容模块归属 |
+| [Hespera v2 架构图谱](architecture/shiloh-v2-agent-architecture.md) | 活跃内核、统一存储、渠道与工具、管家后台、历史兼容模块归属 |
 | [角色与会话绑定](architecture/agent-bindings.md) | 宿主区别、配置示例、公共接口和运行合同 |
 | [控制台使用说明](../console/README.md) | 两种宿主的界面、认证、配置保存与恢复操作 |
 | [插件消息管道](architecture/message-pipeline.md) | Yunzai 插件管道的持久化、重试和可靠性边界 |

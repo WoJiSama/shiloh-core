@@ -37,7 +37,7 @@ const DEFAULT_CONFIG = {
 }
 
 // .name 随机姓名库（中/英/日）
-// 首位艾特是否指向机器人本体（@希洛 .bot off 的安全闸）；
+// 首位艾特是否指向机器人本体（@Hespera .bot off 的安全闸）；
 // 与网关的 startsWithMentionOfOtherMember 同构：跳过 reply 段，遇正文即判负
 function startsWithBotMention(e:DiceEvent = {},fallbackBot?:DiceBot) {
   const botId = String(e?.bot?.uin || fallbackBot?.uin || "")
@@ -471,7 +471,7 @@ export class DiceManager extends DiceBuiltinCommands<DiceEvent, DiceConfig> {
     const text = String(raw || "").trim().toLowerCase()
 
     // .bot bye / .bot dismiss / .bot 退出:真正退群(仅主人或群主/管理员)
-    // 安全约束:必须首位艾特机器人才执行(@希洛 .bot bye),防止群里裸发命令误触
+    // 安全约束:必须首位艾特机器人才执行(@Hespera .bot bye),防止群里裸发命令误触
     if (/^(bye|dismiss|退出)$/.test(text)) {
       if (!startsWithBotMention(e,this.bot)) {
         return "退群命令需要先艾特我，例如：@我 .bot bye（仅主人或群主/管理员），防止误触。"
@@ -480,7 +480,7 @@ export class DiceManager extends DiceBuiltinCommands<DiceEvent, DiceConfig> {
       const senderRole = String(e?.sender?.role || "").toLowerCase()
       const isAdmin = senderRole === "admin" || senderRole === "owner"
       if (!isMaster && !isAdmin) {
-        return "只有主人或群主/管理员可以让希洛退群。"
+        return "只有主人或群主/管理员可以让Hespera退群。"
       }
       if (!e?.group_id) {
         return "退群只能在群聊中使用。"
@@ -488,7 +488,7 @@ export class DiceManager extends DiceBuiltinCommands<DiceEvent, DiceConfig> {
       const groupName = e?.group?.group_name || `群${e.group_id}`
       try {
         // 发告别语后退群
-        await this.replyText(e, "好的，希洛先走了。有需要再拉我进来～")
+        await this.replyText(e, "好的，Hespera先走了。有需要再拉我进来～")
         await new Promise(resolve => setTimeout(resolve, 2000))
         const bot = e?.bot || this.bot
         if (typeof bot?.sendApi === "function") {
@@ -1029,7 +1029,7 @@ export class DiceManager extends DiceBuiltinCommands<DiceEvent, DiceConfig> {
   handlePing(e:DiceEvent) {
     const uptime = process.uptime()
     const mm = Math.floor(uptime / 60)
-    return `pong！希洛在线，已运行 ${mm >= 60 ? `${Math.floor(mm / 60)}时${mm % 60}分` : `${mm}分钟`}。`
+    return `pong！Hespera在线，已运行 ${mm >= 60 ? `${Math.floor(mm / 60)}时${mm % 60}分` : `${mm}分钟`}。`
   }
 
   // ── 组队系统（sealdice ext_core_team：.team 名 add/del/clear/call/draw/ra/rc）──

@@ -13,8 +13,28 @@ export type { JarvisChatAttachmentDto } from './jarvisWebAttachments.js'
 export const WEB_SESSION_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u
 export const WEB_CHAT_TITLE_LIMIT = 80
 
+export interface JarvisChatTurnStatus {
+  readonly clientTurnId: string
+  readonly state: 'missing' | 'inflight' | 'complete' | 'failed' | 'cancelled' | 'unknown'
+  readonly retryable: boolean
+  readonly startedAt?: number
+  readonly updatedAt?: number
+  readonly leaseExpiresAt?: number
+  readonly errorCode?: string
+}
+
+export interface JarvisChatWorkspaceCapabilities {
+  readonly attachmentProfile: 'standard'
+  readonly builtInTools: readonly string[]
+  readonly approvals: { readonly list: boolean; readonly decide: boolean; readonly createInChat: boolean }
+  readonly reminders: { readonly list: boolean; readonly createInChat: boolean }
+  readonly turnStatus: boolean
+}
+
 export interface JarvisSessionSummary {
   readonly sessionId: string
+  readonly personaId?: string
+  readonly bindingRevision?: number
   readonly scopeKey: string
   readonly activeSummary: string
   readonly title: string

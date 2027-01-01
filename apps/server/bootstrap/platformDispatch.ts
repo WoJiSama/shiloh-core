@@ -2,11 +2,11 @@ import { platformPolicy, persistRun } from './platformPolicy.js'
 import { createHash } from 'node:crypto'
 import type { PlatformIdentity } from '../../../packages/core/contracts/platformIdentity.js'
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
-import type { WorkflowClaim, WorkflowCompletion } from '../../../packages/core/contracts/workflows.js'
+import type { WorkflowClaim, WorkflowCompletion, WorkflowDecision, WorkflowStep } from '../../../packages/core/contracts/workflows.js'
 import type { PlatformAuthority } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
-import { createSqlExecutionStore, transactionExecutions, type ExecutionHooks, type HostFence } from '../../../packages/core/storage-sql/execution/infrastructure/execution.js'
+import { createSqlExecutionStore, ExecutionReceiptConflict, transactionExecutions, type ExecutionHooks, type HostFence } from '../../../packages/core/storage-sql/execution/infrastructure/execution.js'
 import type { AccountRepository } from '../../../packages/core/storage-sql/accounts/infrastructure/accounts.js'
-import { WorkflowEngine } from '../../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
+import { WorkflowEngine, WorkflowError } from '../../../packages/core/control-plane/workflows/infrastructure/workflowEngine.js'
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority, identity: PlatformIdentity,
@@ -19,9 +19,9 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
       throw new Error('Execution partition mismatch')
   }
   const hooks: ExecutionHooks = {
-    async budget(tx, run, event, amount) {
+    async budget(tx, run, event, amount, nowMs) {
       if (!amount) return
-      const nowMs = Date.now(), reservationId = run.executionId
+      const reservationId = run.executionId
       if (event === 'reserve') await budgets.reserveTx(tx, owner, {
         reservationId, budgetId, amount, nowMs, accountId: run.deviceId, model: run.policyVersion,
       })
@@ -34,7 +34,7 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
   }
   const executions = createSqlExecutionStore(db, hooks)
   await executions.recover({ ...owner, hostLease: lease, now: Date.now() })
-  async function claimTx(tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim) {
+  async function claimTx(tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim, now: number) {
     const store = transactionExecutions(tx, hooks)
     const { node, runId, stepId, leaseId: executionId, leaseUntilMs } = claim
     const target = node.target, deviceId = target?.deviceId ?? identity.deviceId
@@ -42,42 +42,47 @@ export async function platformDispatch(db: SqlDatabase, auth: PlatformAuthority,
     const physical = claim.workspace ? [deviceId,claim.workspace.projectId,runId,claim.workspace.childId,claim.workspace.repositoryId] : [deviceId,workspaceId]
     const resource = digest(JSON.stringify(physical))
     checkScope(scope)
-    const binding = { ...owner, now: Date.now() }
+    const binding = { ...owner, now }
     const budgetUnits = node.cost ?? 1
     const subject = digest(JSON.stringify({ runId, stepId, node, blackboard: claim.blackboard }))
     await store.createTask({ ...identity, ...binding, principalId:scope.actorUserId, deviceId, taskId:stepId, workspaceId,
       correlationId:runId, policyVersion:target?.tool ?? 'agent', subject, maxAttempts:1, deadlineMs:leaseUntilMs, budgetUnits })
     await store.requestApproval({ ...binding, taskId:stepId, approvalId:stepId, expectedAttempt:1 })
     const exec = await store.approveAndDispatch({ ...binding, executionId, approvalId:stepId, hostLease:lease,
-      leaseExpiresAt:leaseUntilMs, budgetUnits, dispatchPayload:{ runId, stepId, subject },
+      leaseExpiresAt:leaseUntilMs, budgetUnits, dispatchPayload:{ runId, stepId, subject, workflowBriefing:'pending' },
       ...(target?.permission === 'worktree' ? { writeLocks:{ worktree:resource, refs:digest(JSON.stringify(['ref',...physical])),
         session:digest(JSON.stringify([deviceId,target.tool,workspaceId,claim.sessionRef ?? [runId,claim.laneId,claim.childId]])) } } : {}),
     })
     // All intent, approval and reservation state is durable before any external invocation.
     await store.startExecution({ ...binding, executionId, deviceId, leaseGeneration:exec.leaseGeneration, hostLease:lease })
   }
-  async function completeTx(tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim, result: WorkflowCompletion) {
+  async function completeTx(tx: SqlExecutor, scope: DataScope, claim: WorkflowClaim, result: WorkflowCompletion, now: number) {
     checkScope(scope)
-    const store = transactionExecutions(tx, hooks)
-    const now = Date.now()
-    const executionId = claim.leaseId
-    const exec = await store.getExecution({ ...owner, executionId }, tx)
-    if (!exec || exec.status === 'unknown' || exec.status === 'cancelled') {
-      if (result.status === 'unknown') return
-      throw new Error('Expired execution authority')
-    }
-    if (now >= claim.leaseUntilMs) {
-      await store.expireLeases({ ...owner, now })
-      return
-    }
-    await store.acceptReceipt({ ...owner, executionId, leaseGeneration:exec.leaseGeneration,
-      deviceId:exec.deviceId, status: result.status === 'unknown' ? 'unknown' : result.status === 'success' ? 'succeeded' : 'failed',
-      evidenceSha256:digest(JSON.stringify(result)), now }, result.notStarted ? {
-        budget:(sql,run,_event,amount)=>hooks.budget!(sql,run,'refund',amount),
-      } : hooks)
+    return transactionExecutions(tx, hooks).completeWorkflow({ ...owner, now, executionId: claim.leaseId,
+      runId: claim.runId, stepId: claim.stepId, leaseUntilMs: claim.leaseUntilMs,
+      status: result.status === 'unknown' ? 'unknown' : result.status === 'success' ? 'succeeded' : 'failed',
+      planRejected: result.output?.errors?.[0] === 'workflow_plan_rejected',
+      ...(result.notStarted ? { notStarted: true } : {}), evidenceSha256: digest(JSON.stringify(result)) })
   }
-  return { executions, executionsIn: (tx:SqlExecutor)=>transactionExecutions(tx,hooks),
-    engine: new WorkflowEngine(db, { authorizer:auth,policy:platformPolicy(db,auth).read,persistRun,onClaimTx:claimTx, onCompleteTx:completeTx }) }
+  const executionsIn = (tx: SqlExecutor) => transactionExecutions(tx, hooks)
+  async function reconcileTx(tx: SqlExecutor, scope: DataScope, runId: string, step: WorkflowStep, decision: WorkflowDecision, now: number) {
+    checkScope(scope)
+    if (!step.leaseId || step.id !== decision.stepId) throw new WorkflowError('conflict')
+    try {
+      await executionsIn(tx).reconcile({ ...owner, executionId: step.leaseId, now, source: 'manual',
+        ...(decision.action === 'mark_not_executed'
+          ? { status: 'failed' as const, notExecuted: true as const }
+          : decision.action === 'settle_executed_failure' ? { status: 'failed' as const, executedFailure: true as const }
+          : { status: 'succeeded' as const, requireLateSuccess: true as const }),
+        verifiedBy: scope.actorUserId, evidenceSha256: digest(JSON.stringify([scope.actorUserId, runId, decision])) })
+    } catch (error) {
+      if (error instanceof ExecutionReceiptConflict) throw new WorkflowError('conflict', error.message)
+      throw error
+    }
+  }
+  return { executions, executionsIn,
+    engine: new WorkflowEngine(db, { authorizer: auth, policy: platformPolicy(db, auth).read, persistRun,
+      onClaimTx: claimTx, onCompleteTx: completeTx, onReconcileTx: reconcileTx }) }
 }
 
 export class WorkflowLive {

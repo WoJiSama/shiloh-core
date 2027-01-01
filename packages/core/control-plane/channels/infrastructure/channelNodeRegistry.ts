@@ -8,6 +8,18 @@ const noncePattern = /^[A-Za-z0-9_-]{43}$/u
 const scopeFilter = 'tenant_id = ? AND owner_user_id = ?'
 const approvalTtl = 5 * 60_000
 const inboxTtl = 24 * 60 * 60_000
+// The console request deadline is 60s. Leave a small grace period for a handler
+// to checkpoint its result before another process may take over a lost claim.
+const processingLease = 75_000
+type DeliveryState = {
+  token: string
+  inputHash: string
+  state: 'processing' | 'sending' | 'failed' | 'uncertain'
+  reply?: string
+}
+export class ChannelDeliveryError extends Error {
+  constructor(readonly reason: 'busy' | 'failed' | 'uncertain') { super('Channel delivery ' + reason) }
+}
 const denied = () => new Error('Channel request denied')
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const addressKey = (address: ChannelAddressV1) => digest(JSON.stringify([address.accountId, address.conversationId, address.kind]))
@@ -35,6 +47,7 @@ export interface ChannelNodeHandlers {
   afterApproval?(approval: ChannelApproval & { decision: ChannelDecision }, context: AuthorizationContext): void
   webApprovalUrl(approval: ChannelApproval, context: AuthorizationContext): Promise<string>
   authorizeApproval?(approval: ChannelApproval, context: AuthorizationContext): Promise<void>
+  deliveryProblem?(nodeId: string, eventId: string, reason: 'failed' | 'uncertain'): Promise<void>
   allowsText?(text: string): boolean
 }
 export interface ChannelNode {
@@ -222,24 +235,94 @@ export class ChannelNodeRegistry {
       return { kind: 'approval' as const }
     }
     this.ensureText(event.text)
-    const fresh = await this.db.transaction(async tx => {
-      await this.current(tx, node, signal, true)
+    const eventId = digest(JSON.stringify([addressKey(event.address), event.messageId]))
+    const inputHash = digest(event.text)
+    const token = randomBytes(24).toString('hex')
+    const documentId = digest(JSON.stringify([nodeId, eventId]))
+    const keys = [...this.partition, 'channel_delivery', documentId]
+    const where = scopeFilter + ' AND document_kind = ? AND document_id = ?'
+    // The node row serializes short state changes across processes. Never hold a
+    // database lock while running user work or waiting for a transport receipt.
+    const change = <T>(action: (tx: SqlExecutor, previous: DeliveryState | undefined, updated: number) => Promise<T>) =>
+      this.db.transaction(async tx => {
+        await this.current(tx, node, node.lifetime.signal, true)
+        const row = await tx.one<{payload_json: string; updated_ms: number}>(
+          'SELECT payload_json, updated_ms FROM platform_documents WHERE ' + where + tx.forUpdate, keys)
+        return action(tx, row && JSON.parse(row.payload_json) as DeliveryState, Number(row?.updated_ms))
+      }, { mode: 'write' })
+    const save = async (tx: SqlExecutor, state: DeliveryState, exists: boolean) => {
+      const payload = JSON.stringify(state)
+      if (!exists) {
+        await tx.execute('INSERT INTO platform_documents (tenant_id,owner_user_id,actor_user_id,document_kind,document_id,' +
+          'revision_no,payload_json,updated_ms) VALUES (?,?,?,?,?,1,?,?)',
+          [...this.bindings, 'channel_delivery', documentId, payload, this.now()])
+      } else {
+        await tx.execute('UPDATE platform_documents SET revision_no=revision_no+1, payload_json=?, updated_ms=? WHERE ' + where,
+          [payload, this.now(), ...keys])
+      }
+    }
+    const claim = await change(async (tx, previous, updated) => {
+      signal.throwIfAborted()
       const now = this.now()
       await tx.execute('DELETE FROM channel_inbox WHERE ' + scopeFilter + ' AND node_id = ? AND expires_ms <= ?', [...this.partition, nodeId, now])
-      const eventId = digest(JSON.stringify([addressKey(event.address), event.messageId]))
-      if (await tx.one('SELECT event_id FROM channel_inbox WHERE ' + scopeFilter + ' AND node_id = ? AND event_id = ?', [...this.partition, nodeId, eventId])) return false
-      await tx.execute('INSERT INTO channel_inbox (tenant_id, owner_user_id, actor_user_id, node_id, event_id, expires_ms) VALUES (?, ?, ?, ?, ?, ?)',
-        [...this.bindings, nodeId, eventId, now + inboxTtl])
-      return true
-    }, { mode: 'write' })
-    if (!fresh) return { kind: 'duplicate' as const }
-    signal.throwIfAborted()
+      if (await tx.one('SELECT event_id FROM channel_inbox WHERE ' + scopeFilter + ' AND node_id = ? AND event_id = ?',
+        [...this.partition, nodeId, eventId])) return undefined
+      const prior = updated + inboxTtl > now ? previous : undefined
+      if (prior && prior.inputHash !== inputHash) throw denied()
+      if (prior?.state === 'uncertain' || prior?.state === 'sending' && updated + processingLease <= now) {
+        throw new ChannelDeliveryError('uncertain')
+      }
+      if (prior && prior.state !== 'failed' && updated + processingLease > now) throw new ChannelDeliveryError('busy')
+      const state: DeliveryState = { token, inputHash, state: 'processing', ...(prior?.reply ? {reply: prior.reply} : {}) }
+      await save(tx, state, !!previous)
+      return state
+    })
+    if (!claim) return { kind: 'duplicate' as const }
     const parsed = command(event.text)
     const origin = { nodeId, address: event.address, messageId: event.messageId }
-    const reply = parsed ? await this.handlers.handleCommand(parsed, context, origin) :
-      await this.handlers.handleMessage(event.text, context, origin)
-    if (reply) await this.sendText(node, reply, signal)
-    return { kind: parsed ? 'command' as const : 'message' as const }
+    const checkpoint = (state: DeliveryState['state']) => change(async (tx, previous) => {
+      if (previous?.token !== token) throw new ChannelDeliveryError('busy')
+      await save(tx, { ...claim, state }, true)
+    })
+    let sending = false
+    try {
+      signal.throwIfAborted()
+      const reply = claim.reply ?? (parsed ? await this.handlers.handleCommand(parsed, context, origin) :
+        await this.handlers.handleMessage(event.text, context, origin))
+      if (reply) {
+        this.ensureText(reply)
+        claim.reply = reply
+        signal.throwIfAborted()
+        await checkpoint('sending')
+        signal.throwIfAborted()
+        sending = true
+        const result = await this.sendText(node, reply, AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
+        if (result.status === 'failed') {
+          sending = !!result.uncertain
+          throw new ChannelDeliveryError(sending ? 'uncertain' : 'failed')
+        }
+      } else signal.throwIfAborted()
+      await change(async (tx, previous) => {
+        if (previous?.token !== token) throw new ChannelDeliveryError('busy')
+        await tx.execute('INSERT INTO channel_inbox (tenant_id, owner_user_id, actor_user_id, node_id, event_id, expires_ms) VALUES (?, ?, ?, ?, ?, ?)',
+          [...this.bindings, nodeId, eventId, this.now() + inboxTtl])
+        await tx.execute('DELETE FROM platform_documents WHERE ' + where, keys)
+      })
+      return { kind: parsed ? 'command' as const : 'message' as const }
+    } catch (error) {
+      if (error instanceof ChannelDeliveryError && error.reason === 'busy') throw error
+      const reason = sending || (error instanceof ChannelDeliveryError && error.reason === 'uncertain') ? 'uncertain' : 'failed'
+      await checkpoint(reason).catch(() => undefined) // a successor or a disabled node owns the record
+      await this.handlers.deliveryProblem?.(nodeId, eventId, reason).catch(() => undefined)
+      throw new ChannelDeliveryError(reason)
+    }
+  }
+
+  async pruneDeliveries() {
+    const cutoff = this.now() - inboxTtl
+    await this.db.execute('DELETE FROM platform_documents WHERE ' + scopeFilter +
+      ' AND document_kind = ? AND updated_ms <= ?', [...this.partition, 'channel_delivery', cutoff])
+    await this.db.execute('DELETE FROM channel_inbox WHERE ' + scopeFilter + ' AND expires_ms <= ?', [...this.partition, this.now()])
   }
 
   async sendNotice(nodeId: string, notice: ChannelNotice, requestedSignal: AbortSignal) {
