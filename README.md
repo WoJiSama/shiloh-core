@@ -6,11 +6,11 @@
   </picture>
 </p>
 
-# 希洛（Shiloh v2）
+# Hespera
 
 [English](README.en.md)
 
-**`shiloh-core`** 是可独立部署的 AI 管家和 QQ 群聊伙伴。她用同一个 `AgentKernel` 在 Web Hub、QQ 私聊和群聊、配对设备间处理对话、记忆、提醒和工具任务。
+**Hespera** 是可独立部署的 AI 管家和 QQ 群聊伙伴。她用同一个 `AgentKernel` 在 Web Hub、QQ 私聊和群聊、配对设备间处理对话、记忆、提醒和工具任务。
 
 ## 安装与部署
 
@@ -24,7 +24,7 @@ bash install.sh --prefix "./shiloh-install" --offline-package ./shiloh-release.t
 核对预览后移除 `--dry-run`。Windows 可在 PowerShell 5.1 或 PowerShell 7 使用同样的长选项。
 
 ```powershell
-powershell -File .\install.ps1 --prefix "$env:LOCALAPPDATA\Shiloh" --offline-package .\shiloh-release.tar.gz --public-key .\shiloh-release.pub --npm-cache .\offline-npm-cache
+powershell -File .\install.ps1 --prefix "$env:LOCALAPPDATA\Hespera" --offline-package .\shiloh-release.tar.gz --public-key .\shiloh-release.pub --npm-cache .\offline-npm-cache
 ```
 
 安装器也支持 HTTPS 镜像、原子切换和回滚。使用 `--current` 查找活动发布目录，然后从该目录执行 `node scripts/start-agent.mjs --config <配置库路径>`。新装先运行同一命令并加上 `--init-standard`。[安装参数、签名格式和回滚](docs/deployment/install.md)
@@ -35,7 +35,7 @@ powershell -File .\install.ps1 --prefix "$env:LOCALAPPDATA\Shiloh" --offline-pac
 
 | 入口 | 可以做什么 |
 | --- | --- |
-| Web Hub | 登录后从智能工作台对话，使用任务中心处理审批，在实时会话中观看已授权设备上的 CLI。配置语音服务后可以用语音发起回合。 |
+| Web Hub | 登录后从智能工作台对话，使用任务中心处理审批，在实时会话中查看正在运行的工作流。支持原生会话的宿主还可观看已授权的设备会话。配置语音服务后可以用语音发起回合。 |
 | QQ 私聊与群聊 | 通过 NapCat / OneBot v11 接入。配置主人的私聊可使用管家工具和审批，其余私聊及群聊使用公开信任域。群默认在被 @、引用或唤醒词点名时回复，可按群开启轻量自然参与，也可按需启用搬运、骰子或群治理等扩展。 |
 | 配对设备 | ServerOps 节点、Windows PC 与桌面伴侣、Home Assistant 智能家居桥接按设备能力接入。主人可调用已授权的设备工具、委派跨设备任务，并在配对桌面伴侣中发起对话或处理审批。 |
 
@@ -57,6 +57,8 @@ npm run agent:start
 
 在「模型集成」中分别管理官方订阅账号和 API 密钥池。官方 CLI 的登录凭据保留在设备上。API 密钥池通过 Hub 环境变量引用密钥，并可为推理、编码、视觉或压缩选择默认通道。旧配置仍可按原流程维护。[模型配置与密钥备份](console/README.md#独立-core-模型配置) · [Agent 工作流审计](docs/audits/agent-workflow-2026-12-19.md)
 
+标准宿主按 UTC 自然日计算模型调用量，北京时间每天 08:00 重置。共享池与每人默认各 1,000 次，可分别通过 `SHILOH_MODEL_CALL_BUDGET` 和 `SHILOH_PERSONAL_MODEL_CALL_BUDGET` 调整。共享模型同时占用两项额度，私有模型只占用个人额度。「模型集成」显示已用、冻结、剩余次数和下次重置时间。
+
 ## 记忆、审批与管家后台
 
 - **三层 SQLite 存储**保存工作会话及滚动摘要、长期记忆、承诺及延迟任务。长期记忆支持 FTS5 关键词检索，配置向量服务后可混合语义召回。记忆整理按范围保留可核验的消息归属，并遵守遗忘记录。
@@ -69,7 +71,8 @@ npm run agent:start
 ## 主人工作流
 
 - 智能工作台将会话归属到角色，每条会话可选择一台设备作为焦点。任务中心集中显示任务、待审批操作和自动触发规则。
-- 实时会话可观看设备上的原厂 CLI，获准后可远程发起回合或停止执行。断开观看会保留该轮执行状态。设备接入与审批由 Hub 校验。
+- 标准宿主从任务中心创建工作流或业务任务。支持原生会话的宿主还可观看设备上的 CLI，并在获得授权后远程发起回合。断开观看会保留该轮执行状态。
+- 在任务中心修改已确认的自动化工作流后，请核对新版本并重新确认。遇到「结果待核验」，先核对设备记录。确认未执行会退还冻结预算。设备重连后若已返回成功回执，请在运行停止或超时后选择「确认已执行并结算」。两种核验都会释放写锁，已停止或超时的运行不会继续。
 - 空闲额度规则可在已配置的官方订阅窗口临近重置且余量充足时执行只读任务。待审经验由主人决定是否入库。后台主动通知默认静默。
 - 新渠道通过宿主验证的适配器接入。可参考 QQ 和示例插件。
 
@@ -85,4 +88,4 @@ npm run agent:start
 
 ## 致谢与许可
 
-希洛最初来自 Cat-bl 的 shiloh-plugin。感谢上游提供 Yunzai 插件结构和初始功能。项目采用 MIT 许可证。[许可全文](LICENSE)
+Hespera 最初来自 Cat-bl 的 shiloh-plugin。感谢上游提供 Yunzai 插件结构和初始功能。项目采用 MIT 许可证。[许可全文](LICENSE)

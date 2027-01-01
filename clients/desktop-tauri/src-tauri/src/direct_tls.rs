@@ -55,9 +55,7 @@ impl Credentials {
                     .and_then(|entry| {
                         let value = entry.get_password().ok().map(Zeroizing::new)?;
                         if let Some(path) = vault_path.as_deref() {
-                            if crate::enrollment::write_private_vault(path, value.as_str()).is_ok() {
-                                let _ = entry.delete_credential();
-                            }
+                            let _ = crate::enrollment::write_private_vault(path, value.as_str());
                         }
                         Some(value)
                     });
@@ -72,9 +70,6 @@ impl Credentials {
                     let raw = Zeroizing::new(serde_json::to_string(&stored).map_err(|_| "direct-vault-invalid")?);
                     if let Some(path) = vault_path.as_deref() {
                         crate::enrollment::write_private_vault(path, raw.as_str()).map_err(|_| "direct-vault-unavailable")?;
-                        if let Ok(entry) = keyring::Entry::new("app.shiloh.desktop", &account) {
-                            let _ = entry.delete_credential();
-                        }
                     } else {
                         let entry = keyring::Entry::new("app.shiloh.desktop", &account).map_err(|_| "direct-vault-unavailable")?;
                         entry.set_password(raw.as_str()).map_err(|_| "direct-vault-unavailable")?;

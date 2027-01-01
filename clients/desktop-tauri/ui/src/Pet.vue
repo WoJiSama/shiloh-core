@@ -9,7 +9,7 @@ import {
   type DesktopState, type DirectState, type PetPrefs, type UpdateInfo, type UpdateProgress,
 } from './bridge'
 import {
-  bubbleReason, clampPetOpacity, clampPetSize, petAction, readSelectedSkinAccent, useCompanionText,
+  bubbleReason, clampPetOpacity, clampPetSize, petAction, petErrorText, petReplyText, readSelectedSkinAccent, useCompanionText, usePetRequest,
   type PetCommand, type PetStatus,
 } from './companion'
 import { loadVisualSkin } from './companionSkin'
@@ -27,6 +27,8 @@ const destination = ref<'direct' | 'relay' | 'chat' | 'draft' | ''>('')
 const peer = ref('')
 const confirmed = ref(false)
 const busy = ref(false)
+const dropRequest = usePetRequest()
+const { pending: waitingForDrop, elapsed: dropElapsed } = dropRequest
 const menu = ref(false)
 const docked = ref(false)
 const dockSide = ref<'left' | 'right' | undefined>(undefined)
@@ -345,6 +347,7 @@ async function targetWindow(target: string) {
 }
 
 function clearDrop() {
+  dropRequest.reset()
   if (drop.value) void invoke('companion_discard_drop', { id: drop.value.id }).catch(() => {})
   drop.value = undefined
   destination.value = ''
@@ -392,8 +395,8 @@ async function act(action: PetCommand['action']) {
     const reply = await petAction({ action, revision })
     if (closed || version !== pairingVersion) return
     if (reply.ok && action !== 'status') muteRevision.value = revision
-    status.value = reply.ok ? reply.message : l.value.failed
-  } catch { if (!closed && version === pairingVersion) status.value = l.value.failed }
+    status.value = petReplyText(reply, l.value)
+  } catch (error) { if (!closed && version === pairingVersion) status.value = petErrorText(error, l.value) }
   finally { busy.value = false }
 }
 
@@ -401,17 +404,25 @@ async function sendDrop() {
   if (!drop.value || !destination.value || !confirmed.value || busy.value || (isDevice.value && !peer.value)) return
   const id = drop.value.id
   const version = pairingVersion
+  const destinationAtSend = destination.value
   busy.value = true
+  status.value = ''
+  let clearAfter = isDevice.value
   try {
-    if (destination.value === 'direct' || destination.value === 'relay') {
-      await invoke('companion_send_drop', { id, target: peer.value, relay: destination.value === 'relay' })
+    if (destinationAtSend === 'direct' || destinationAtSend === 'relay') {
+      await invoke('companion_send_drop', { id, target: peer.value, relay: destinationAtSend === 'relay' })
       if (!closed && version === pairingVersion) status.value = l.value.sendSuccess
     } else {
-      const reply = await petAction({ action: destination.value, dropId: id })
-      if (!closed && version === pairingVersion) status.value = reply.ok ? (reply.message || l.value.sendSuccess) : l.value.failed
+      const reply = await dropRequest.run({ action: destinationAtSend, dropId: id })
+      clearAfter = reply.ok
+      if (!closed && version === pairingVersion && drop.value?.id === id) status.value = petReplyText(reply, l.value) || l.value.sendSuccess
     }
-  } catch { if (!closed && version === pairingVersion) status.value = l.value.failed }
-  finally { if (drop.value?.id === id) clearDrop(); busy.value = false }
+  } catch (error) {
+    if (!closed && version === pairingVersion && drop.value?.id === id) status.value = petErrorText(error, l.value)
+  } finally {
+    if (clearAfter && drop.value?.id === id) clearDrop()
+    busy.value = false
+  }
 }
 
 async function subscribe<T>(name: string, fn: (payload: T) => void) {
@@ -478,6 +489,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  dropRequest.reset()
   closed = true
   window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('storage', onStorage)
@@ -749,21 +761,26 @@ onUnmounted(() => {
         <strong>{{ l.drop }}</strong>
         <p class="companion-wrap">{{ drop.name }} · {{ Math.ceil(drop.bytes / 1024) }} KB</p>
         <label>{{ l.selectDestination }}
-          <select v-model="destination">
+          <select v-model="destination" :disabled="busy">
             <option value="" disabled>{{ l.selectDestination }}</option>
             <option value="direct">{{ l.direct }}</option><option value="relay">{{ l.relay }}</option>
             <option value="chat" :disabled="!state.enabled">{{ l.role }}</option>
             <option value="draft" :disabled="!state.enabled">{{ l.taskBook }}</option>
           </select>
         </label>
-        <label v-if="isDevice">{{ l.device }}<select v-model="peer">
+        <label v-if="isDevice">{{ l.device }}<select v-model="peer" :disabled="busy">
           <option value="" disabled>{{ l.device }}</option>
           <option v-for="device in choices" :key="device.deviceId" :value="device.deviceId">{{ device.name }}</option>
         </select></label>
         <p v-if="destination === 'direct'">{{ l.routeHint }}</p>
         <p v-if="destination === 'draft'">{{ l.draftHint }}</p>
-        <label v-if="destination" class="companion-check"><input v-model="confirmed" type="checkbox"> {{ l.confirmShare }}</label>
+        <label v-if="destination" class="companion-check"><input v-model="confirmed" type="checkbox" :disabled="busy"> {{ l.confirmShare }}</label>
         <button type="button" class="companion-primary" :disabled="!confirmed || busy || (isDevice && !peer)" @click="sendDrop">{{ l.confirmSend }}</button>
+        <div v-if="waitingForDrop" class="companion-actions" data-testid="pet-request-progress">
+          <span role="status">{{ l.thinking }}</span>
+          <span aria-live="off">{{ dropElapsed }} {{ l.elapsedUnit }}</span>
+          <button type="button" data-testid="pet-cancel-wait" @click="dropRequest.stop">{{ l.stopWaiting }}</button>
+        </div>
       </template>
       <template v-else-if="menu">
         <button

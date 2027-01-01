@@ -1,0 +1,25 @@
+{
+  "accepted": [
+    "模型单价（每百万 token: $0.25），先评估成本，再提交计划。",
+    "每千 token: 0.01 元；输出每百万 TOKEN: 2 USD。",
+    "Input price per token: $0.0001\nOutput price per token: $0.0002",
+    "Estimated cost per token: US$0.001.",
+    "Price per token: 0.0001. 每 1K token: 0.10。",
+    "Review the diff before approval.\r\nRun the tests."
+  ],
+  "rejected": [
+    "每百万 token: $0.25\ntoken: fixture-value",
+    "Access token: $1.00",
+    "device_token: $0.01",
+    "token: $0.01abc",
+    "Token = fixture",
+    "token: 0.123",
+    "token\n: fixture",
+    "API-key: fixture",
+    "Bearer fixture",
+    "eyJfixture123456",
+    "-----BEGIN PRIVATE KEY-----",
+    "hidden\u2066text",
+    "   \r\n"
+  ]
+}

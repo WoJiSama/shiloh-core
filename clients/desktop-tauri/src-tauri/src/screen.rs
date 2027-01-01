@@ -220,14 +220,14 @@ pub(crate) fn clear_preview(app: &tauri::AppHandle) {
     if let Ok(mut preview) = app.state::<ScreenCapture>().preview.lock() { *preview = None; }
 }
 
-pub(crate) fn take_preview(app: &tauri::AppHandle, id: &str, epoch: &str) -> Result<(String, Vec<u8>), String> {
+pub(crate) fn read_preview(app: &tauri::AppHandle, id: &str, epoch: &str) -> Result<(String, Vec<u8>), String> {
     let state = app.state::<ScreenCapture>();
-    let mut preview = state.preview.lock().map_err(|_| "capture-unavailable")?;
+    let preview = state.preview.lock().map_err(|_| "capture-unavailable")?;
     if preview.as_ref().is_none_or(|value| value.id != id || value.epoch.as_deref() != Some(epoch) || value.created.elapsed() > PREVIEW_LIMIT) {
         return Err("capture-expired".into());
     }
-    let value = preview.take().ok_or("capture-expired")?;
-    Ok(("shiloh-screenshot.png".into(), value.bytes))
+    let value = preview.as_ref().ok_or("capture-expired")?;
+    Ok(("hespera-screenshot.png".into(), value.bytes.clone()))
 }
 fn encode_bytes(image: RgbaImage) -> Result<Vec<u8>, String> {
     let mut image = DynamicImage::ImageRgba8(image);

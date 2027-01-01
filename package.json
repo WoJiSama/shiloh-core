@@ -1,6 +1,6 @@
 {
   "name": "shiloh-core",
-  "description": "希洛的独立运行核心，提供对话、记忆、任务调度和 Web 控制台。",
+  "description": "Hespera 独立运行核心，提供对话、记忆、任务调度和 Web 控制台。",
   "type": "module",
   "version": "0.0.1",
   "main": "dist/backend/core/index.js",

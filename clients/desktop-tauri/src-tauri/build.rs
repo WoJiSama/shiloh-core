@@ -7,9 +7,12 @@ fn main() {
         "direct_send",
         "direct_send_text",
         "enroll",
+        "pending_enrollment_link",
+        "retry_enrollment_link",
         "unpair_device",
         "app_version",
         "check_update",
+        "take_update_check_result",
         "install_update",
         "autostart_enabled",
         "set_autostart",
@@ -23,6 +26,7 @@ fn main() {
         "cancel_region",
         "pet_status",
         "pet_action",
+        "pet_cancel_action",
         "hide_window",
         "open_companion_window",
         "commander_shortcut",
@@ -43,5 +47,5 @@ fn main() {
     ];
     let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
     let attributes = tauri_build::Attributes::new().app_manifest(manifest);
-    tauri_build::try_build(attributes).expect("could not configure Shiloh Desktop");
+    tauri_build::try_build(attributes).expect("could not configure Hespera");
 }

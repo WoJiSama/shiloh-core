@@ -13,7 +13,9 @@ on:
       - 'protocol/v2/**'
       - 'scripts/generate-device-protocol.mjs'
       - 'scripts/desktop-release.mjs'
+      - 'scripts/desktop-release-assets.mjs'
       - 'tests/r5Signing.test.js'
+      - 'tests/desktopReleaseAssets.test.js'
       - '.github/workflows/desktop-release.yml'
   workflow_dispatch:
     inputs:
@@ -28,22 +30,46 @@ on:
         default: false
         type: boolean
       publish_release:
-        description: Publish unsigned installers to GitHub Releases
+        description: Publish desktop installers to GitHub Releases
         required: false
         default: true
         type: boolean
       release_tag:
-        description: GitHub Release tag (for manual publish, e.g. desktop-v0.1.0)
+        description: GitHub Release tag (defaults to desktop-v plus the configured version)
         required: false
-        default: 'desktop-v0.1.0'
         type: string
 
 permissions:
   contents: read
 
 jobs:
+  resolve-cargo-lock:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve desktop dependencies once for all builds
+        working-directory: clients/desktop-tauri/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup update stable --no-self-update || rustc --version
+          if git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
+            cargo metadata --locked --format-version 1 > /dev/null
+          else
+            echo '::notice::The desktop Cargo.lock is untracked. Resolving it once for every job in this workflow run.'
+            cargo generate-lockfile
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-cargo-lock
+          path: clients/desktop-tauri/src-tauri/Cargo.lock
+          if-no-files-found: error
+
   builds:
     if: "!startsWith(github.ref, 'refs/tags/desktop-mac-')"
+    needs: resolve-cargo-lock
     strategy:
       fail-fast: false
       matrix:
@@ -75,16 +101,12 @@ jobs:
       - run: npm run --prefix ui typecheck
       - run: npm test --prefix ui
       - run: npm run --prefix ui build
-      - run: node --test ../../tests/r5Signing.test.js
+      - run: node --test ../../tests/r5Signing.test.js ../../tests/desktopReleaseAssets.test.js
       - run: node ../../scripts/generate-device-protocol.mjs --check
-      - name: Generate candidate lock for review on first build
-        if: hashFiles('clients/desktop-tauri/src-tauri/Cargo.lock') == ''
-        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/download-artifact@v4
         with:
-          name: desktop-lock-${{ matrix.platform }}
-          path: clients/desktop-tauri/src-tauri/Cargo.lock
-          if-no-files-found: error
+          name: desktop-cargo-lock
+          path: clients/desktop-tauri/src-tauri
       - name: Run Rust tests
         shell: bash
         run: |
@@ -122,16 +144,32 @@ jobs:
             exit "$status"
           fi
       - name: Bundle installer
+        id: bundle
         shell: bash
         env:
           BUNDLE: ${{ matrix.bundle }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ (startsWith(github.ref, 'refs/tags/desktop-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref_protected)) && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ (startsWith(github.ref, 'refs/tags/desktop-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref_protected)) && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           set +e
           bundles="$BUNDLE"
           if [ "$BUNDLE" = "dmg" ]; then
             bundles="app,dmg"
           fi
-          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles "$bundles" > "$RUNNER_TEMP/tauri-build.log" 2>&1
+          config=()
+          if [ "$BUNDLE" = "dmg" ]; then
+            config+=(--config src-tauri/tauri.macos.conf.json)
+          fi
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "updater=true" >> "$GITHUB_OUTPUT"
+            config+=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+            if [ "$BUNDLE" = "deb" ]; then
+              bundles="deb,appimage"
+            fi
+          else
+            echo '::notice::TAURI_SIGNING_PRIVATE_KEY is unavailable for this run. Skipping Tauri updater artifacts.'
+          fi
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles "$bundles" "${config[@]}" -- --locked > "$RUNNER_TEMP/tauri-build.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tauri-build.log"
           if [ "$status" -ne 0 ]; then
@@ -152,6 +190,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           BUNDLE: ${{ matrix.bundle }}
           EXTENSION: ${{ matrix.extension }}
+          UPDATER: ${{ steps.bundle.outputs.updater }}
         run: |
           shopt -s nullglob
           packages=(src-tauri/target/release/bundle/"$BUNDLE"/*."$EXTENSION")
@@ -162,8 +201,16 @@ jobs:
           fi
           mkdir -p "$output/release-assets"
           cp "${packages[0]}" "$output/release-assets/shiloh-desktop-$PLATFORM.$EXTENSION"
-          if [ "$BUNDLE" = "dmg" ] && [ -d "src-tauri/target/release/bundle/macos/Shiloh Desktop.app" ]; then
-            COPYFILE_DISABLE=1 tar -czf "$output/release-assets/shiloh-desktop-$PLATFORM.app.tar.gz" -C src-tauri/target/release/bundle/macos "Shiloh Desktop.app"
+          if [ "$BUNDLE" = "dmg" ]; then
+            plist="src-tauri/target/release/bundle/macos/Shiloh Desktop.app/Contents/Info.plist"
+            test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = "Hespera"
+            test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = "app.shiloh.desktop"
+            if [ "$UPDATER" != true ]; then
+              COPYFILE_DISABLE=1 tar -czf "$output/release-assets/shiloh-desktop-$PLATFORM.app.tar.gz" -C src-tauri/target/release/bundle/macos "Shiloh Desktop.app"
+            fi
+          fi
+          if [ "$UPDATER" = true ]; then
+            node ../../scripts/desktop-release-assets.mjs stage-updater src-tauri/target/release/bundle "$output/release-assets" "$PLATFORM"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -178,6 +225,7 @@ jobs:
 
   build-mac:
     if: startsWith(github.ref, 'refs/tags/desktop-mac-')
+    needs: resolve-cargo-lock
     runs-on: macos-15-intel
     defaults:
       run:
@@ -198,11 +246,12 @@ jobs:
       - run: npm run --prefix ui typecheck
       - run: npm test --prefix ui
       - run: npm run --prefix ui build
-      - run: node --test ../../tests/r5Signing.test.js
+      - run: node --test ../../tests/r5Signing.test.js ../../tests/desktopReleaseAssets.test.js
       - run: node ../../scripts/generate-device-protocol.mjs --check
-      - name: Generate candidate lock for macOS build
-        if: hashFiles('clients/desktop-tauri/src-tauri/Cargo.lock') == ''
-        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-cargo-lock
+          path: clients/desktop-tauri/src-tauri
       - name: Run Rust tests
         shell: bash
         run: |
@@ -243,7 +292,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --target aarch64-apple-darwin --bundles app,dmg > "$RUNNER_TEMP/tauri-build.log" 2>&1
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --target aarch64-apple-darwin --bundles app,dmg --config src-tauri/tauri.macos.conf.json -- --locked > "$RUNNER_TEMP/tauri-build.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/tauri-build.log"
           if [ "$status" -ne 0 ]; then
@@ -257,7 +306,7 @@ jobs:
             ' "$RUNNER_TEMP/tauri-build.log"
             exit "$status"
           fi
-      - name: Stage macOS installer and updater archive
+      - name: Stage macOS installer and app archive
         shell: bash
         run: |
           set -euo pipefail
@@ -266,6 +315,9 @@ jobs:
           packages=("$base"/dmg/*.dmg)
           test "${#packages[@]}" -eq 1
           test -d "$base/macos/Shiloh Desktop.app"
+          plist="$base/macos/Shiloh Desktop.app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleDisplayName raw -o - "$plist")" = "Hespera"
+          test "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" = "app.shiloh.desktop"
           file "$base/macos/Shiloh Desktop.app/Contents/MacOS/shiloh-desktop" | grep -q "arm64"
           mkdir -p "$RUNNER_TEMP/release-assets"
           cp "${packages[0]}" "$RUNNER_TEMP/release-assets/shiloh-desktop-macos-aarch64.dmg"
@@ -296,32 +348,42 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          echo '::notice::The fast macOS preview publishes manual installers. The full desktop release matrix generates the updater manifest.'
           (cd release-assets && sha256sum shiloh-desktop-* > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
           NOTES="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES" <<EOF
-          ## Shiloh Desktop macOS Fast Build ($REF_NAME)
+          ## Hespera Desktop macOS Fast Build ($REF_NAME)
 
           Built from commit \`$SHA\`:
 
           - **macOS (Apple Silicon .dmg)**: \`shiloh-desktop-macos-aarch64.dmg\`
-          - **macOS In-App Updater Archive**: \`shiloh-desktop-macos-aarch64.app.tar.gz\`
+          - **macOS App Archive**: \`shiloh-desktop-macos-aarch64.app.tar.gz\`
           - **Checksums**: \`SHA256SUMS.txt\`
           EOF
           if gh release view "$REF_NAME" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$REF_NAME" release-assets/* --repo "$REPO" --clobber
-            gh release edit "$REF_NAME" --repo "$REPO" --title "Shiloh Desktop $REF_NAME" --notes-file "$NOTES" --prerelease
+            gh release edit "$REF_NAME" --repo "$REPO" --title "Hespera Desktop $REF_NAME" --notes-file "$NOTES" --prerelease --latest=false
           else
-            gh release create "$REF_NAME" release-assets/* --repo "$REPO" --title "Shiloh Desktop $REF_NAME" --notes-file "$NOTES" --target "$SHA" --prerelease
+            gh release create "$REF_NAME" release-assets/* --repo "$REPO" --title "Hespera Desktop $REF_NAME" --notes-file "$NOTES" --target "$SHA" --prerelease --latest=false
           fi
 
   publish-release:
-    if: always() && (startsWith(github.ref, 'refs/tags/desktop-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+    if: needs.builds.result == 'success' && (startsWith(github.ref, 'refs/tags/desktop-v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     needs: builds
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+    concurrency:
+      group: desktop-release
+      cancel-in-progress: false
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
       - uses: actions/download-artifact@v4
         with:
           pattern: release-desktop-*
@@ -338,22 +400,16 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          assets=(release-assets/shiloh-desktop-*)
-          if [ "${#assets[@]}" -eq 0 ]; then
-            echo "::error::No desktop installers were built to publish"
-            exit 1
-          fi
-          ls -la release-assets
-          (cd release-assets && sha256sum shiloh-desktop-* > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
           TAG="$REF_NAME"
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TAG="${INPUT_RELEASE_TAG:-desktop-v0.1.0}"
+            version=$(node -p "require('./clients/desktop-tauri/src-tauri/tauri.conf.json').version")
+            TAG="${INPUT_RELEASE_TAG:-desktop-v$version}"
           fi
+          node scripts/desktop-release-assets.mjs prepare release-assets "$REPO" "$TAG"
+          cat release-assets/SHA256SUMS.txt
           NOTES="$RUNNER_TEMP/release-notes.md"
           cat > "$NOTES" <<EOF
-          ## Shiloh Desktop ($TAG)
+          ## Hespera Desktop ($TAG)
 
           Installers built from commit \`$SHA\`:
 
@@ -364,22 +420,37 @@ jobs:
           - **Checksums**: \`SHA256SUMS.txt\`
 
           ### macOS First Launch Note (Unsigned Build)
-          If macOS warns that the app is damaged or from an unidentified developer, drag **Shiloh Desktop.app** into \`/Applications\` and run:
-          \`\`\`bash
-          xattr -cr "/Applications/Shiloh Desktop.app"
-          \`\`\`
+          Move **Hespera** to Applications. For first-launch warnings, verify the release checksum and review macOS System Settings → Privacy & Security.
 
-          ### Pairing With Your Shiloh Hub
-          1. Open your Shiloh Console → **设备管理** → click **生成连接邀请** (Desktop).
+          ### Pairing With Your Hespera Hub
+          1. Open your Hespera Console → **设备管理** → click **生成连接邀请** (Desktop).
           2. Download \`shiloh-enrollment.json\` (or copy the \`shiloh://enroll?bundle=...\` link).
-          3. In **Shiloh Desktop**, click **导入邀请文件** (Import invitation), then enter the 6-digit verification code in Console to approve.
+          3. In **Hespera Desktop**, click **导入邀请文件** (Import invitation), then enter the 6-digit verification code in Console to approve.
           EOF
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "Shiloh Desktop $TAG" --notes-file "$NOTES" --latest
-          else
-            gh release create "$TAG" release-assets/* --repo "$REPO" --title "Shiloh Desktop $TAG" --notes-file "$NOTES" --target "$SHA" --latest
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "Hespera Desktop $TAG" --notes-file "$NOTES" --target "$SHA" --draft
+          elif [ ! -f release-assets/latest.json ] && gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name' | grep -Fx latest.json; then
+            echo '::error::This release already has an updater manifest. Retry with Tauri signing enabled to keep the manifest and bundles in sync.'
+            exit 1
           fi
+          assets=()
+          for file in release-assets/*; do
+            if [ "$file" != release-assets/latest.json ]; then assets+=("$file"); fi
+          done
+          gh release upload "$TAG" "${assets[@]}" --repo "$REPO" --clobber
+          if [ -f release-assets/latest.json ]; then
+            gh release upload "$TAG" release-assets/latest.json --repo "$REPO" --clobber
+          fi
+          gh release view "$TAG" --repo "$REPO" --json assets | node --input-type=module -e '
+            import { readdirSync, statSync, readFileSync } from "node:fs";
+            const assets = new Map(JSON.parse(readFileSync(0, "utf8")).assets.map(asset => [asset.name, asset.size]));
+            for (const file of readdirSync("release-assets")) {
+              if (assets.get(file) !== statSync(`release-assets/${file}`).size) throw new Error(`GitHub release asset missing or incomplete: ${file}`);
+            }
+          '
+          latest=--latest=false
+          if [ -f release-assets/latest.json ]; then latest=--latest; fi
+          gh release edit "$TAG" --repo "$REPO" --title "Hespera Desktop $TAG" --notes-file "$NOTES" --draft=false --prerelease=false "$latest"
 
   signed-release:
     if: github.event_name == 'workflow_dispatch' && inputs.sign_release && github.ref == 'refs/heads/main' && github.ref_protected
@@ -421,7 +492,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libclang-dev pkg-config
       - run: npm ci --prefix ui
-      - run: git ls-files --error-unmatch src-tauri/Cargo.lock
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-cargo-lock
+          path: clients/desktop-tauri/src-tauri
       - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
       - name: Build signed Windows application and installer
         if: runner.os == 'Windows'
@@ -449,7 +523,7 @@ jobs:
             } } } | ConvertTo-Json -Depth 5
             $configPath = Join-Path $env:RUNNER_TEMP 'shiloh-tauri-signing.json'
             Set-Content -LiteralPath $configPath -Value $config -Encoding utf8NoBOM
-            npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles nsis --config $configPath
+            npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles nsis --config $configPath -- --locked
             if ($LASTEXITCODE -ne 0) { throw 'Tauri bundle failed' }
             $installers = @(Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/nsis' -File -Filter '*.exe')
             if ($installers.Count -ne 1) { throw 'Expected one NSIS installer' }
@@ -470,7 +544,9 @@ jobs:
         shell: bash
         run: |
           test -n "$SHILOH_RELEASE_PUBLIC_KEY"
-          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles "$BUNDLE"
+          config=()
+          if [ "$RUNNER_OS" = "macOS" ]; then config+=(--config src-tauri/tauri.macos.conf.json); fi
+          npm exec --yes --package=@tauri-apps/cli@2.8.4 -- tauri build --bundles "$BUNDLE" "${config[@]}" -- --locked
       - name: Sign and verify release manifest
         shell: bash
         env:

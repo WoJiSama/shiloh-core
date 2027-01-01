@@ -1,4 +1,4 @@
-# shiloh 控制台
+# Hespera 控制台
 
 本文负责控制台使用与配置操作。当前实现、部署快照及待验收项统一见[项目当前状态](../docs/project-status.md)；阶段候选与验证证据见[历史记录](../docs/architecture/agent-bindings-history.md)。
 
@@ -116,7 +116,7 @@ npm run agent:pack
 node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 ```
 
-宿主配置须显式开启 `console.enabled`，默认监听 `127.0.0.1:8787`。希洛对话的默认地址为 `http://127.0.0.1:8787/#/shiloh`。认证及初始化按 [独立 QQ 宿主](../docs/architecture/agent-bindings.md#独立-qq-宿主) 配置。
+宿主配置须显式开启 `console.enabled`，默认监听 `127.0.0.1:8787`。Hespera对话的默认地址为 `http://127.0.0.1:8787/#/shiloh`。认证及初始化按 [独立 QQ 宿主](../docs/architecture/agent-bindings.md#独立-qq-宿主) 配置。
 
 生产更新先交付完整独立包，再切换 `/opt/shiloh-agent/current`，最后运行 `sudo systemctl restart shiloh-agent`。宿主与控制台共同加载新版本，无需单独控制台服务。旧 `scripts/deploy.sh` 只返回退役说明，不再操作服务器。
 
@@ -134,11 +134,11 @@ node scripts/start-agent.mjs --config /path/to/agent-config.sqlite
 | `npm run agent:start -- --config /path/to/agent-config.sqlite` | 启动独立宿主及内置控制台 |
 | `npm run console:start` | 兼容插件模式的旧 Node 服务入口 |
 
-开发模式下分别启动配置了控制台的 `agent:start` 和 `console:dev`，Vite 默认代理到本机 8787，开发环境的希洛对话地址为 `http://127.0.0.1:5173/#/shiloh`。
+开发模式下分别启动配置了控制台的 `agent:start` 和 `console:dev`，Vite 默认代理到本机 8787，开发环境的Hespera对话地址为 `http://127.0.0.1:5173/#/shiloh`。
 
 ## 兼容插件模式的页面和地址
 
-继续使用 hash 路由。希洛对话入口为 `/#/shiloh`，原 `/#/jarvis` 会重定向到该入口。原 `#/`、`#/persona`、`#/ai`、`#/draw`、`#/commands`、`#/observe`、`#/semantic` 地址保持可用。新增 `#/conversation`（对话设置）、`#/groups`、`#/group-admin`（群管理）、`#/pipeline`、`#/risk` 和 `#/bot/<QQ>` 等页面。
+继续使用 hash 路由。Hespera对话入口为 `/#/shiloh`，原 `/#/jarvis` 会重定向到该入口。原 `#/`、`#/persona`、`#/ai`、`#/draw`、`#/commands`、`#/observe`、`#/semantic` 地址保持可用。新增 `#/conversation`（对话设置）、`#/groups`、`#/group-admin`（群管理）、`#/pipeline`、`#/risk` 和 `#/bot/<QQ>` 等页面。
 
 命令 / 骰子使用原生 Vue 页面，通过 `/shiloh/commands/` API 代理访问 Yunzai；命令表、骰子回复、牌堆规则和表情包等能力沿用已有后端。骰子基础设置、对话追踪和记忆策略使用独立控制台配置 API。运行观测 `#/observe` 展示聚合概览，`#/observe/details` 经 `/shiloh/observe/` 访问完整运行明细，可在嵌入页查看或在新窗口打开。
 

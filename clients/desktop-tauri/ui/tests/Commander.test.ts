@@ -33,8 +33,72 @@ it('requires a local preview and explicit confirmation before sharing a screensh
   await view.get('figure input[type=checkbox]').setValue(true)
   await view.get('form').trigger('submit')
   await flushPromises()
-  expect(invoke).toHaveBeenCalledWith('pet_action', { command: { action: 'chat', screenshotId: 'one-use-preview' } })
+  expect(invoke).toHaveBeenCalledWith('pet_action', { command: { action: 'chat', screenshotId: 'one-use-preview', requestId: expect.any(String) } })
   expect(view.find('figure').exists()).toBe(false)
+  view.unmount()
+})
+
+it('stops the local chat wait and reuses its request ID when retrieving the reply', async () => {
+  let rejectChat!: (reason: string) => void
+  const ids: string[] = []
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === 'pet_status') return { enabled: true }
+    if (command === 'capture_displays') return []
+    if (command === 'direct_state') return { peers: [] }
+    if (command === 'pet_action') {
+      ids.push((args?.command as { requestId: string }).requestId)
+      if (ids.length === 1) return new Promise((_resolve, reject) => { rejectChat = reject })
+      return { ok: true, message: 'Retrieved chat', truncated: true }
+    }
+    if (command === 'pet_cancel_action') rejectChat('pet-cancelled')
+    return undefined
+  })
+  const view = mount(Commander)
+  await flushPromises()
+  await view.get('textarea').setValue('Long task')
+  await view.get('form').trigger('submit')
+  expect(view.find('[data-testid="chat-thinking"]').exists()).toBe(true)
+  await view.get('[data-testid="chat-cancel-wait"]').trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('pet_cancel_action', { requestId: ids[0] })
+  expect(view.get('textarea').element.value).toBe('Long task')
+  expect(view.find('[data-testid="chat-thinking"]').exists()).toBe(false)
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(ids).toEqual([ids[0], ids[0]])
+  expect(view.get('[data-testid="chat-history"]').text()).toContain('Retrieved chat')
+  expect(view.get('article.assistant').text()).toMatch(/仅显示其中一部分|shortened/u)
+  view.unmount()
+})
+
+it.each([
+  ['timeout', /模型请求超时|model request timed out/u],
+  ['turn_unknown', /可能已经处理|may have processed/u],
+] as const)('keeps the same ID for a repeated request after a %s response', async (errorCode, feedback) => {
+  const ids: string[] = []
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === 'pet_status') return { enabled: true }
+    if (command === 'capture_displays') return []
+    if (command === 'direct_state') return { peers: [] }
+    if (command === 'pet_action') {
+      ids.push((args?.command as { requestId: string }).requestId)
+      return { ok: false, errorCode, message: '' }
+    }
+    return undefined
+  })
+  const view = mount(Commander)
+  await flushPromises()
+  await view.get('textarea').setValue('Check this request')
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(view.text()).toMatch(feedback)
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(ids).toEqual([expect.any(String), ids[0]])
+  await view.get('textarea').setValue('A different request')
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(ids[2]).not.toBe(ids[0])
   view.unmount()
 })
 

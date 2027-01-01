@@ -6,6 +6,7 @@ use crate::{
     now_ms,
     protocol::{Capability, CliLiveKind, DeviceProtocolV2Frame as Frame, JobCapability, ReceiptStatus, RiskTier, StreamKind},
 };
+use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,7 +15,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Mutex, MutexGuard},
+    sync::{LazyLock, Mutex, MutexGuard},
     time::Duration,
 };
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command, sync::{mpsc, oneshot, Notify}};
@@ -128,13 +129,28 @@ impl LiveTurn {
     }
 }
 
+// Match cliLiveWindow.ts. A live fragment cannot yet prove a price is
+// complete, so reserve the unit price exception for the final plan.
+static PROTECTED_TEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+    r"(?i)bearer\s|sk-|eyJ[a-z0-9_.-]{12}|api[_ -]?key|access[_ -]?token|authorization|password|secret|-----begin|[\p{Cf}\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]").unwrap());
+static TOKEN_FIELD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)token\s*[:=]").unwrap());
+
 fn shareable(text: &str) -> bool {
-    if text.chars().any(|c| c.is_control() || matches!(c,'\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')) {
-        return false;
-    }
-    let normalized = text.to_ascii_lowercase();
-    !["api_key","api key","api-key","apikey","access_token","access token","access-token","accesstoken",
-      "authorization","password","secret","bearer ","sk-","-----begin"].iter().any(|marker| normalized.contains(marker))
+    !text.chars().any(char::is_control) && !PROTECTED_TEXT.is_match(text) && !TOKEN_FIELD.is_match(text)
+}
+
+fn shareable_plan(text: &str) -> bool {
+    static PRICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)^token[ \t]*:[ \t]*(?:(?:US)?[$¥￥€£][ \t]*[0-9]+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?[ \t]*(?:元|美元|USD|CNY|RMB|EUR)|([0-9]+\.[0-9]+))(?:$|[\s,，。;；、)）]|\.(?:$|\s))").unwrap());
+    static UNIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?i)(?:(?:^|[^a-z0-9_])per[ \t]+|每[ \t]*(?:(?:[0-9]+[km万千]?|百万|万|千|百)[ \t]*)?(?:个[ \t]*)?)$").unwrap());
+    if text.len() > 8192 || text.trim().is_empty() || PROTECTED_TEXT.is_match(text) { return false; }
+    TOKEN_FIELD.find_iter(text).all(|field| {
+        let prefix = &text[..field.start()];
+        if prefix.ends_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')) { return false; }
+        let Some(price) = PRICE.captures(&text[field.start()..]) else { return false; };
+        price.get(1).is_none() || UNIT.is_match(prefix)
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -187,6 +203,21 @@ fn authorized(root: &Path, frame: &Frame) -> Result<(Grant, String)> {
     if candidates.next().is_some() { return Err(DENIED.into()); }
     Ok((rule, hash))
 }
+
+// Only a durable terminal CLI workflow receipt may outlive its lease. A
+// collection delivery still needs a live lease and must revalidate its grant.
+// Legacy remote sessions also use cli_turn_offer, but omit the workflow
+// adapter, permission mode and explicit session continuation decision.
+const RECEIPT_GRACE_MS: u64 = 24 * 60 * 60 * 1000;
+const REPLAYABLE_RECEIPT: &str = "acknowledged=0 AND receipt IS NOT NULL AND
+    (expiry > ?1 OR (expiry > ?2 AND delivery IS NULL AND
+        json_extract(request, '$.type') = 'cli_turn_offer' AND
+        json_extract(request, '$.adapter') IN ('codex', 'agy', 'dsh') AND
+        json_extract(request, '$.mode') IN ('read_only', 'controlled_write') AND
+        json_type(request, '$.continueSession') IN ('true', 'false') AND
+        json_extract(receipt, '$.type') = 'receipt' AND
+        json_extract(receipt, '$.status') IN ('succeeded', 'failed', 'unknown') AND
+        json_extract(receipt, '$.artifactId') IS NULL))";
 
 impl Jobs {
     pub fn open(data_dir: &Path) -> Result<Self> {
@@ -401,8 +432,9 @@ impl Jobs {
             if let Ok(mut pair) = metadata.lock() {
                 if let Some(session) = session { pair.0 = Some(session.to_owned()); }
                 if planning {
-                    if let Some(text) = message { pair.1 = if text.len() <= 8192 && !text.trim().is_empty() &&
-                        !text.contains(identity.token.as_str()) && text.lines().all(shareable) { Some(text.to_owned()) } else { None }; }
+                    if let Some(text) = message {
+                        pair.1 = (shareable_plan(text) && !text.contains(identity.token.as_str())).then(|| text.to_owned());
+                    }
                 }
             }
         };
@@ -410,7 +442,12 @@ impl Jobs {
             let prompt = tokio::select! {
                 biased;
                 _ = live.stop.notified() => return Ok((ReceiptStatus::Failed,digest(b"interrupted"))),
-                result = claim_briefing(client,identity,briefing_id,briefing_sha256) => result?,
+                result = claim_briefing(client,identity,briefing_id,briefing_sha256) => match result {
+                    Ok(prompt) => prompt,
+                    // No local process was started. Only the Hub knows whether it
+                    // released the briefing, so leave the disposition to its ledger.
+                    Err(_) => return Ok((ReceiptStatus::Failed, digest(b"briefing-not-received"))),
+                },
             };
             let check = || matches!(authorized(&self.directory,&frame),Ok((_,ref current)) if current == &grant_hash);
             if writes {
@@ -431,10 +468,12 @@ impl Jobs {
         let (status,evidence) = result.unwrap_or((ReceiptStatus::Failed,digest(b"briefing-or-local-policy")));
         let (session,plan) = metadata.into_inner().map_err(|_| DENIED)?;
         let mut receipt = receipt(id,*generation,status,evidence);
-        if let Frame::Receipt { status,workflow_plan,workflow_session_id,.. } = &mut receipt {
+        if let Frame::Receipt { status,evidence_sha256,workflow_plan,workflow_session_id,.. } = &mut receipt {
             if matches!(status,ReceiptStatus::Succeeded) {
-                if planning && plan.is_none() { *status = ReceiptStatus::Failed; }
-                else if workflow_phase.is_some() || workflow_resume_id.is_some() || mode != "read_only" || continue_session.is_some() {
+                if planning && plan.is_none() {
+                    *status = ReceiptStatus::Failed;
+                    *evidence_sha256 = digest(b"workflow_plan_rejected");
+                } else if workflow_phase.is_some() || workflow_resume_id.is_some() || mode != "read_only" || continue_session.is_some() {
                     *workflow_plan = plan; *workflow_session_id = session;
                 }
             }
@@ -462,17 +501,23 @@ impl Jobs {
 
     pub fn unacknowledged(&self) -> Result<Vec<Frame>> {
         let db = self.db()?;
-        let mut stmt = db.prepare("SELECT receipt FROM runs WHERE acknowledged=0 AND receipt IS NOT NULL AND expiry>? ORDER BY rowid LIMIT 128")
-            .map_err(|_| DB_ERROR)?;
-        let rows = stmt.query_map([now_ms()], |r| r.get::<_, String>(0)).map_err(|_| DB_ERROR)?;
+        let now = now_ms();
+        let mut stmt = db.prepare(&format!(
+            "SELECT receipt FROM runs WHERE {REPLAYABLE_RECEIPT} ORDER BY rowid LIMIT 128"
+        )).map_err(|_| DB_ERROR)?;
+        let rows = stmt.query_map(params![now, now.saturating_sub(RECEIPT_GRACE_MS)],
+            |r| r.get::<_, String>(0)).map_err(|_| DB_ERROR)?;
         rows.map(|s| decode(&s.map_err(|_| DB_ERROR)?)).collect()
     }
 
-    pub fn pending_stream(&self, id: &str, generation: u64) -> Result<Vec<Frame>> {
-        let (request, evidence, metadata): (String,String,Option<String>) = self.db()?.query_row(
-            "SELECT request,receipt,delivery FROM runs WHERE id=? AND generation=? AND acknowledged=0 AND expiry>?",
-            params![id,generation,now_ms()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| DB_ERROR)?;
-        let Some(saved) = metadata else { return Ok(vec![]) };
+    pub fn pending_stream(&self, id: &str, generation: u64) -> Result<(u64, Vec<Frame>)> {
+        let now = now_ms();
+        let (request, evidence, metadata, expiry): (String,String,Option<String>,u64) = self.db()?.query_row(
+            &format!("SELECT request,receipt,delivery,expiry FROM runs WHERE {REPLAYABLE_RECEIPT} AND id=?3 AND generation=?4"),
+            params![now, now.saturating_sub(RECEIPT_GRACE_MS), id, generation],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_| DB_ERROR)?;
+        let Some(saved) = metadata else { return Ok((expiry, vec![])) };
+        if expiry <= now_ms() { return Err("expired lease".into()); }
         let delivery: Delivery = decode(&saved)?;
         let frame: Frame = decode(&request)?;
         let (grant, hash) = authorized(&self.directory,&frame)?;
@@ -497,7 +542,7 @@ impl Jobs {
         }
         result.push(Frame::Stream { stream_id, sequence: result.len() as u64, kind: StreamKind::End, text: None,
             execution_id: id.into(), lease_generation: generation });
-        Ok(result)
+        Ok((expiry, result))
     }
 
     pub fn acknowledge(&self, id: &str, generation: u64) -> Result<()> {
@@ -673,12 +718,36 @@ async fn stop_native(child: &mut tokio::process::Child) -> bool {
     matches!(tokio::time::timeout(Duration::from_secs(2),child.kill()).await, Ok(Ok(())))
 }
 
+// A probe may outlive its offer. Recheck the grant, cancellation and clock
+// after it completes, without yielding again between the last check and spawn.
+async fn guarded_spawn<T>(
+    expiry: u64, stopped: impl std::future::Future, check: impl Fn() -> bool,
+    now: impl Fn() -> u64, probe: impl std::future::Future<Output = bool>,
+    spawn: impl FnOnce() -> std::io::Result<T>,
+) -> Result<T, &'static str> {
+    use futures_util::FutureExt;
+    let remaining = expiry.saturating_sub(now());
+    if remaining == 0 { return Err("expired"); }
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(remaining);
+    tokio::pin!(stopped);
+    let ready = tokio::select! {
+        biased;
+        _ = &mut stopped => return Err("interrupted"),
+        _ = tokio::time::sleep_until(deadline) => return Err("expired"),
+        ready = probe => ready,
+    };
+    let allowed = ready && check();
+    if stopped.now_or_never().is_some() { return Err("interrupted"); }
+    if now() >= expiry || tokio::time::Instant::now() >= deadline { return Err("expired"); }
+    if !allowed { return Err(DENIED); }
+    spawn().map_err(|_| DENIED)
+}
+
 async fn execute_headless(
     executable: PathBuf, cwd: PathBuf, adapter: &str, session: Option<&str>, prompt: &str, expiry: u64,
     stopped: impl std::future::Future, check: impl Fn() -> bool,
     emit: impl for<'a> Fn((CliLiveKind, &'a str)), observe: impl Fn(Option<&str>,Option<&str>),
 ) -> Result<(ReceiptStatus,String)> {
-    if adapter == "agy" && !agy_idle().await { return Err(DENIED.into()); }
     let mut command = native_command(executable);
     command.current_dir(&cwd).env_clear().kill_on_drop(true)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -689,7 +758,12 @@ async fn execute_headless(
     command.creation_flags(0x08000000);
     if adapter == "agy" { command.args(["--headless","--output-format","json","--prompt","-"]); }
     else { command.args(["--profile",if session.is_some() { "acp" } else { "headless" }]); }
-    let mut child = command.spawn().map_err(|_| DENIED)?;
+    tokio::pin!(stopped);
+    let mut child = match guarded_spawn(expiry, stopped.as_mut(), &check, now_ms,
+        async { adapter != "agy" || agy_idle().await }, || command.spawn()).await {
+        Ok(child) => child,
+        Err(reason) => return Ok((ReceiptStatus::Failed, digest(reason.as_bytes()))),
+    };
     let io = async {
         use serde_json::{json, Value};
         let mut input = child.stdin.take().ok_or(DENIED)?;
@@ -757,7 +831,6 @@ async fn execute_headless(
         if !child.wait().await.map_err(|_| DENIED)?.success() { return Err(DENIED); }
         terminal.ok_or(DENIED)
     };
-    tokio::pin!(stopped);
     let monitor = async {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -795,17 +868,20 @@ async fn agy_idle() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        let Ok(entries) = std::fs::read_dir("/proc") else { return false; };
-        for entry in entries {
-            let Ok(entry) = entry else { return false; };
+        let Ok(mut entries) = tokio::fs::read_dir("/proc").await else { return false; };
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => return true,
+                Err(_) => return false,
+            };
             if !entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) { continue; }
-            match std::fs::read_to_string(entry.path().join("comm")) {
+            match tokio::fs::read_to_string(entry.path().join("comm")).await {
                 Ok(name) if name.trim().eq_ignore_ascii_case("agy") || name.to_ascii_lowercase().contains("antigravity") => return false,
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return false,
                 _ => {}
             }
         }
-        true
     }
     #[cfg(not(any(windows,target_os = "linux")))]
     { false }
@@ -862,8 +938,12 @@ async fn execute_codex(
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
-    let mut child = command.spawn().map_err(|_| DENIED)?;
     tokio::pin!(stopped);
+    let mut child = match guarded_spawn(expiry, stopped.as_mut(), &check, now_ms,
+        std::future::ready(true), || command.spawn()).await {
+        Ok(child) => child,
+        Err(reason) => return Ok((ReceiptStatus::Failed, digest(reason.as_bytes()))),
+    };
     let mut interrupted = false;
     let outcome = {
         let execution = async {
@@ -950,6 +1030,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workflow_plan_policy_matches_the_hub_fixtures() {
+        let cases: HashMap<String, Vec<String>> = serde_json::from_str(
+            include_str!("../../../../tests/fixtures/desktopWorkflowPlans.json")).unwrap();
+        for text in &cases["accepted"] { assert!(shareable_plan(text), "{text:?}"); }
+        for text in &cases["rejected"] { assert!(!shareable_plan(text), "{text:?}"); }
+        assert!(!shareable("per token: $1"));
+        assert!(!shareable("token: fixture-value"));
+        assert!(shareable_plan(&"a".repeat(8192)));
+        assert!(!shareable_plan(&"文".repeat(2731)));
+    }
+
+    #[tokio::test]
+    async fn launch_gate_never_starts_after_expiry_cancellation_or_grant_loss() {
+        use std::{cell::Cell, future::{pending, ready}};
+        let clock = Cell::new(1000_u64);
+        let starts = Cell::new(0);
+        let spawn = || { starts.set(starts.get() + 1); Ok(()) };
+        let now = || clock.get();
+        let expiry = 61_000;
+        let probe = async { clock.set(expiry); true };
+        assert_eq!(guarded_spawn(expiry, pending::<()>(), || true, now, probe, spawn).await, Err("expired"));
+        clock.set(1000);
+        let grant = || { clock.set(expiry + 1); true };
+        assert_eq!(guarded_spawn(expiry, pending::<()>(), grant, now, ready(true), spawn).await, Err("expired"));
+        clock.set(1000);
+        assert_eq!(guarded_spawn(expiry, pending::<()>(), || false, now, ready(true), spawn).await, Err(DENIED));
+        assert_eq!(guarded_spawn(1001, pending::<()>(), || true, now, pending(), spawn).await, Err("expired"));
+
+        let stop = Notify::new();
+        let interrupted = async { stop.notify_one(); pending::<bool>().await };
+        assert_eq!(guarded_spawn(expiry, stop.notified(), || true, now, interrupted, spawn).await, Err("interrupted"));
+        let (cancel, stopped) = oneshot::channel::<()>();
+        let race = async { cancel.send(()).unwrap(); true };
+        assert_eq!(guarded_spawn(expiry, stopped, || true, now, race, spawn).await, Err("interrupted"));
+        assert_eq!(starts.get(), 0);
+
+        assert_eq!(guarded_spawn(expiry, stop.notified(), || true, now, ready(true), spawn).await, Ok(()));
+        assert_eq!(starts.get(), 1);
+    }
+
+    #[test]
     fn live_watch_drops_uncredited_output_and_reconnects_with_a_gap() {
         let turn = LiveTurn::new(1,now_ms()+60_000);
         let (tx,mut rx) = mpsc::channel(8);
@@ -996,6 +1117,38 @@ mod tests {
         Frame::Job { task_id: "t".into(), execution_id: "e".into(), lease_generation: 1,
             workspace_id: "workspace".into(), profile_id: "default".into(), expires_at: now_ms()+60000,
             capability, session_id: Some("session".into()), artifact_id: None }
+    }
+
+    #[test]
+    fn expired_workflow_receipts_resume_without_streaming_or_reviving_jobs() {
+        let root = fixture();
+        let jobs = Jobs::open(&root).unwrap();
+        let now = now_ms();
+        let offer = r#"{"type":"cli_turn_offer","adapter":"codex","mode":"read_only","continueSession":false}"#;
+        let legacy = r#"{"type":"cli_turn_offer"}"#;
+        let job = encode(&job(JobCapability::SessionCollect)).unwrap();
+        for (id, expiry, request, delivery) in [
+            ("workflow", now - 1000, offer, None),
+            ("legacy", now - 1000, legacy, None),
+            ("stale", now - RECEIPT_GRACE_MS - 1000, offer, None),
+            ("collection", now - 1000, job.as_str(), Some("{}")),
+        ] {
+            let saved = encode(&receipt(id, 1, ReceiptStatus::Succeeded, digest(b"saved"))).unwrap();
+            jobs.db().unwrap().execute(
+                "INSERT INTO runs (id,generation,request,expiry,receipt,delivery) VALUES (?,1,?,?,?,?)",
+                params![id, request, expiry, saved, delivery],
+            ).unwrap();
+        }
+
+        let pending = jobs.unacknowledged().unwrap();
+        assert!(matches!(pending.as_slice(), [Frame::Receipt { execution_id, .. }] if execution_id == "workflow"));
+        assert!(jobs.pending_stream("workflow", 1).unwrap().1.is_empty());
+        assert!(jobs.pending_stream("stale", 1).is_err());
+        assert!(jobs.pending_stream("collection", 1).is_err());
+        jobs.acknowledge("workflow", 1).unwrap();
+        assert!(jobs.unacknowledged().unwrap().is_empty());
+        drop(jobs);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -1045,7 +1198,7 @@ mod tests {
         let jobs = Jobs::open(&p).unwrap();
         jobs.handle(job(JobCapability::SessionCollect),mpsc::channel(1).0).await.unwrap();
         std::fs::write(&records,format!("{line}{line}")).unwrap();
-        let batch = jobs.pending_stream("e",1).unwrap();
+        let (_, batch) = jobs.pending_stream("e",1).unwrap();
         assert!(matches!(&batch[0],Frame::Stream { text:Some(text),.. } if text.matches("hello").count()==1));
         assert!(matches!(batch.last(),Some(Frame::Stream { kind:StreamKind::End,.. })));
         let count = || jobs.db().unwrap().query_row("SELECT COUNT(*) FROM cursors",[],|r| r.get::<_,usize>(0)).unwrap();

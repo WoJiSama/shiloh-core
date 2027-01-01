@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { RawContent, useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { clampPetOpacity, clampPetSize, useCompanionText, type CaptureResult } from './companion'
 import ClipboardSync from './ClipboardSync.vue'
 import DeviceTransfer from './DeviceTransfer.vue'
 import HesperaMark from './HesperaMark.vue'
+import { invitationProtocol } from './invitation'
 import {
   hasNative, invoke, listen,
-  type ClipboardValue, type DesktopState, type PetPrefs, type UpdateInfo, type UpdateProgress,
+  type ClipboardValue, type DesktopState, type PetPrefs, type UpdateCheckResult, type UpdateInfo, type UpdateProgress,
 } from './bridge'
 import {
   addToShelf, builtInSkins, isShelfEntry, maxShelfItems, maxSkinBytes, maxToolChars,
@@ -103,13 +104,14 @@ const inviteText = ref('')
 const lastEnrollErrorCode = ref('')
 const maxPastedInvitationBytes = 6000
 const allowInsecureHttp = ref(false)
+const pendingEnrollmentLink = ref(false)
 function isHttpEnrollmentError(raw: unknown): boolean {
   const code = typeof raw === 'string' ? raw.trim() : (raw instanceof Error ? raw.message.trim() : '')
   return code === 'enroll-https-required' || /https[-_ ]?required|insecure[-_ ]?http|not[-_ ]?https/i.test(code)
 }
-const isHttpInvite = computed(() => inviteText.value.trim().toLowerCase().startsWith('http://'))
+const isHttpInvite = computed(() => invitationProtocol(inviteText.value) === 'http:')
 const showInlineHttpOption = computed(() =>
-  isHttpInvite.value || isHttpEnrollmentError(lastEnrollErrorCode.value) || isHttpEnrollmentError(state.value.lastError),
+  pendingEnrollmentLink.value || isHttpInvite.value || isHttpEnrollmentError(lastEnrollErrorCode.value) || isHttpEnrollmentError(state.value.lastError),
 )
 
 const appVersion = ref('')
@@ -119,6 +121,7 @@ const checkingUpdate = ref(false)
 const installingUpdate = ref(false)
 const updateChecked = ref(false)
 const updateError = ref('')
+const updateCard = ref<HTMLElement>()
 const autostart = ref(false)
 const autostartBusy = ref(false)
 const petSize = ref(72)
@@ -337,16 +340,20 @@ async function importSkin(event: Event) {
     message.value = t('desktop.skinApplied')
   } catch (error) { message.value = (error as Error).message }
 }
-async function submitInvitation(raw: string, limit: number): Promise<boolean> {
+async function submitInvitation(raw: string, limit: number, retryLink = false): Promise<boolean> {
   const payload = raw.trim()
-  if (!payload || enrolling.value || !hasNative) return false
+  if ((!payload && !retryLink) || enrolling.value || !hasNative) return false
   if (payload.length > limit) { message.value = t('desktop.invitationSize'); return false }
   enrolling.value = true
   message.value = ''
   if (state.value.lastError) state.value = { ...state.value, lastError: undefined }
   try {
-    await invoke('enroll', { bundle: payload, ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) })
+    await (retryLink
+      ? invoke('retry_enrollment_link', { allowInsecureHttp: allowInsecureHttp.value })
+      : invoke('enroll', { bundle: payload, ...(allowInsecureHttp.value ? { allowInsecureHttp: true } : {}) }))
     lastEnrollErrorCode.value = ''
+    pendingEnrollmentLink.value = false
+    allowInsecureHttp.value = false
     await refreshState()
     return true
   } catch (error) {
@@ -354,6 +361,7 @@ async function submitInvitation(raw: string, limit: number): Promise<boolean> {
       ? error.trim()
       : (error instanceof Error ? error.message.trim() : '')
     message.value = mapEnrollmentError(error, 'desktop.invitationFail')
+    if (retryLink) await refreshPendingEnrollmentLink()
     return false
   }
   finally { enrolling.value = false }
@@ -361,6 +369,14 @@ async function submitInvitation(raw: string, limit: number): Promise<boolean> {
 async function enrollFromText() {
   const ok = await submitInvitation(inviteText.value, maxPastedInvitationBytes)
   if (ok) inviteText.value = ''
+}
+async function refreshPendingEnrollmentLink() {
+  const pending = await invoke<boolean>('pending_enrollment_link').catch(() => false)
+  if (!disposed) pendingEnrollmentLink.value = pending === true
+}
+async function retryHttpEnrollment() {
+  if (inviteText.value.trim()) await enrollFromText()
+  else if (pendingEnrollmentLink.value) await submitInvitation('', maxPastedInvitationBytes, true)
 }
 async function pasteAndEnroll() {
   if (enrolling.value || !hasNative) return
@@ -382,7 +398,10 @@ async function enrollFromFile(event: Event) {
   control.value = ''
   if (!file || enrolling.value || !hasNative) return
   if (file.size > maxInvitationBytes) { message.value = t('desktop.invitationSize'); return }
-  await submitInvitation(await file.text(), maxInvitationBytes)
+  const text = await file.text()
+  if (!await submitInvitation(text, maxInvitationBytes) && invitationProtocol(text) === 'http:') {
+    inviteText.value = text.trim()
+  }
 }
 async function capture() {
   if (capturing.value) return
@@ -423,17 +442,37 @@ async function checkUpdate() {
     const info = await invoke<UpdateInfo>('check_update')
     if (disposed) return
     if (info && typeof info === 'object') {
-      updateInfo.value = info
-      if (info.currentVersion) appVersion.value = info.currentVersion
-      updateChecked.value = true
+      applyUpdateInfo(info)
     } else {
       updateError.value = t('desktop.updateFail')
     }
-  } catch {
-    updateError.value = t('desktop.updateFail')
+  } catch (error) {
+    showUpdateError(error)
   } finally {
     checkingUpdate.value = false
   }
+}
+function applyUpdateInfo(info: UpdateInfo) {
+  updateInfo.value = info
+  if (info.currentVersion) appVersion.value = info.currentVersion
+  updateChecked.value = true
+  updateError.value = ''
+}
+function showUpdateError(code: unknown) {
+  updateInfo.value = null
+  updateChecked.value = false
+  updateError.value = t(code === 'update-check-timeout' ? 'desktop.updateCheckTimeout'
+    : code === 'update-endpoint-invalid' || code === 'update-unavailable' ? 'desktop.updateSourceUnavailable'
+      : 'desktop.updateFail')
+}
+async function showTrayUpdateResult(result: UpdateCheckResult) {
+  if (disposed || !result) return
+  if (result.status === 'error') showUpdateError(result.code)
+  else if (result.status === 'available' || result.status === 'current') applyUpdateInfo(result.info)
+  else return
+  tab.value = 'settings'
+  await nextTick()
+  updateCard.value?.scrollIntoView?.({ block: 'nearest' })
 }
 async function installUpdate() {
   if (installingUpdate.value || !hasNative) return
@@ -547,13 +586,15 @@ onMounted(async () => {
       const code = typeof raw === 'string' && raw.trim() ? raw.trim() : 'unknown'
       lastEnrollErrorCode.value = code
       state.value = { ...state.value, lastError: code }
+      if (isHttpEnrollmentError(code)) void refreshPendingEnrollmentLink()
     }),
     listen<UpdateInfo>('update-available', value => {
       if (disposed || !value || typeof value !== 'object') return
-      updateInfo.value = value
-      if (value.currentVersion) appVersion.value = value.currentVersion
-      updateChecked.value = true
-      updateError.value = ''
+      applyUpdateInfo(value)
+    }),
+    listen<UpdateCheckResult>('update-check-result', value => {
+      void showTrayUpdateResult(value)
+      void invoke('take_update_check_result').catch(() => {})
     }),
     listen<UpdateProgress>('update-progress', value => {
       if (disposed || !value || typeof value !== 'object') return
@@ -573,7 +614,11 @@ onMounted(async () => {
   if (!disposed) {
     clipboardListening = subscriptions[1]?.status === 'fulfilled'
     if (clipboardListening && collect.value) setClipboardMonitoring(true)
-    await refreshState()
+    await Promise.allSettled([
+      refreshState(),
+      refreshPendingEnrollmentLink(),
+      invoke<UpdateCheckResult | null>('take_update_check_result').then(result => result && showTrayUpdateResult(result)),
+    ])
   }
 })
 onUnmounted(() => {
@@ -654,16 +699,17 @@ onUnmounted(() => {
               <div v-if="showInlineHttpOption" class="inline-http-option" data-testid="inline-http-option">
                 <label class="toggle">
                   <input v-model="allowInsecureHttp" type="checkbox" data-testid="inline-http-toggle" :disabled="enrolling">
-                  {{ locale === 'zh-CN' ? '允许非加密 HTTP 连接（仅限受信任局域网）' : 'Allow unencrypted HTTP connection (trusted LAN only)' }}
+                  {{ t('desktop.allowInsecureHttp') }}
                 </label>
+                <p class="muted">{{ t('desktop.localHttpHint') }}</p>
                 <button
                   type="button"
                   class="inline-http-retry"
                   data-testid="inline-http-retry"
-                  :disabled="enrolling || !hasNative || !inviteText.trim()"
-                  @click="enrollFromText"
+                  :disabled="enrolling || !hasNative || !allowInsecureHttp || (!inviteText.trim() && !pendingEnrollmentLink)"
+                  @click="retryHttpEnrollment"
                 >
-                  {{ locale === 'zh-CN' ? '重试连接' : 'Retry connection' }}
+                  {{ t('desktop.retryConnection') }}
                 </button>
               </div>
             </div>
@@ -715,7 +761,7 @@ onUnmounted(() => {
         </div>
         <figure v-if="screenshot" class="screenshot">
           <img :src="screenshot" :alt="t('desktop.preview')">
-          <figcaption><a :href="screenshot" download="shiloh-screenshot.png">{{ t('desktop.savePng') }}</a><button type="button" @click="screenshot = ''">{{ t('desktop.clearPreview') }}</button></figcaption>
+          <figcaption><a :href="screenshot" download="hespera-screenshot.png">{{ t('desktop.savePng') }}</a><button type="button" @click="screenshot = ''">{{ t('desktop.clearPreview') }}</button></figcaption>
         </figure>
       </section>
 
@@ -749,7 +795,7 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-if="hasNative" class="card settings-card" data-testid="update-card">
+          <div v-if="hasNative" ref="updateCard" class="card settings-card" data-testid="update-card">
             <div class="section-head">
               <h2>{{ t('desktop.updates') }}</h2>
               <span v-if="appVersion || updateInfo?.currentVersion" class="version-pill" data-testid="app-version">
@@ -813,10 +859,6 @@ onUnmounted(() => {
                 <input type="checkbox" :checked="autostart" :disabled="autostartBusy" data-testid="autostart-toggle" @change="onAutostartChange">
                 {{ t('desktop.autostart') }}
               </label>
-              <label class="toggle">
-                <input v-model="allowInsecureHttp" type="checkbox" :disabled="enrolling">
-                {{ t('desktop.allowInsecureHttp') }}
-              </label>
             </div>
           </div>
 
@@ -824,6 +866,8 @@ onUnmounted(() => {
             <h2>{{ t('desktop.pairingSection') }}</h2>
             <div class="settings-form">
               <p v-if="state.deviceId" class="device-id">{{ t('desktop.deviceId') }} <code>{{ state.deviceId }}</code></p>
+              <p v-if="state.credentialStorage" class="muted" data-testid="credential-storage">{{ t(state.credentialStorage === 'privateFile' ? 'desktop.privateFileStorage' : 'desktop.systemKeyringStorage') }}</p>
+              <p v-if="state.hubProtocol === 'http'" class="muted">{{ t('desktop.plaintextPairing') }}</p>
               <template v-if="!confirmingUnpair">
                 <button type="button" class="danger" data-testid="unpair-button" :disabled="unpairing" @click="confirmingUnpair = true">
                   {{ t('desktop.unpair') }}

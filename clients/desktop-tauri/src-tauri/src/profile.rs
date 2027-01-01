@@ -237,10 +237,10 @@ impl Profiles {
         #[cfg(target_os = "windows")]
         if let Some(tray) = app.tray_by_id("shiloh-desktop") {
             let label = match (observation.notify, observation.process_state) {
-                (true, ProcessState::Idle) => "Shiloh Desktop · agy idle",
-                (true, ProcessState::Running) => "Shiloh Desktop · agy in use",
-                (true, ProcessState::Unknown) => "Shiloh Desktop · agy status unavailable",
-                (false, _) => "Shiloh Desktop",
+                (true, ProcessState::Idle) => "Hespera · Editor idle / 编辑器空闲",
+                (true, ProcessState::Running) => "Hespera · Editor in use / 编辑器使用中",
+                (true, ProcessState::Unknown) => "Hespera · Editor status unavailable / 暂无法获取编辑器状态",
+                (false, _) => "Hespera",
             };
             let _ = tray.set_tooltip(Some(label));
         }
@@ -291,7 +291,7 @@ pub async fn review(app: AppHandle) {
         tokio::task::spawn_blocking(move || preview.apply()).await
             .map_err(|_| "Could not apply the profile")??;
         let _ = profiles.exchange(app).await;
-        Ok("Shiloh agy profile applied")
+        Ok("Hespera editor profile applied")
     }
 
     let profiles = app.state::<Profiles>();
@@ -687,7 +687,7 @@ pub(crate) mod windows {
     }
 
     pub(crate) fn message(body: &str, style: u32) -> i32 {
-        let title = wide(OsStr::new("Shiloh Desktop"));
+        let title = wide(OsStr::new("Hespera"));
         let body = wide(OsStr::new(body));
         unsafe { MessageBoxW(std::ptr::null_mut(), body.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND) }
     }
@@ -725,7 +725,7 @@ pub(crate) mod windows {
         };
         let next = storage.policy.next(&intent, current.as_ref()).ok_or("The requested agy profile or revision is not approved locally")?;
         let prompt = format!(
-            "Apply the Shiloh agy profile '{}' for locally reviewed version {} (revision {})?\n\nShiloh-managed notifications: {}",
+            "Apply the Hespera editor profile '{}' for locally reviewed version {} (revision {})?\n\nHespera-managed notifications: {}",
             next.profile_id, next.version, next.revision, if next.notifications { "on" } else { "off" }
         );
         if message(&prompt, MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES {

@@ -11,6 +11,7 @@
     "allow-desktop-state",
     "allow-pet-status",
     "allow-pet-action",
+    "allow-pet-cancel-action",
     "allow-capture-screen",
     "allow-capture-displays",
     "allow-direct-state",

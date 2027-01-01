@@ -17,7 +17,7 @@ Prints the pairing and deployment steps and the ${unitName} unit.
 Options
   --render-systemd              Print only the systemd unit
   --url <ws://...|wss://...>     Device WebSocket URL without credentials, query or fragment
-  --device-id <id>               Device ID used when pairing in Owner Web Jarvis
+  --device-id <id>               Device ID used when pairing in Owner Web Hespera
   --token-env <ENV_VAR>           Variable in ${environmentFile} holding the pairing credential
   --platform <linux_server|nas>  Device platform (default linux_server)
   --allowed-units <u1,u2>        systemd units allowed for journal reads and restarts
@@ -69,7 +69,7 @@ function renderSystemd(nodeBin, releaseDir, runnerArgs, { stateFile, passStateFi
   const stateEnvironment = passStateFile ? '' : `Environment=SHILOH_SERVER_OPS_STATE_FILE=${stateFile}\n`
   const readWritePaths = writableDirs.size ? `ReadWritePaths=${[...writableDirs].join(' ')}\n` : ''
   return `[Unit]
-Description=Shiloh Server Ops Node
+Description=Hespera Server Ops Node
 Wants=network-online.target
 After=network-online.target
 
@@ -145,7 +145,7 @@ function main(args) {
     const writableNote = writableDirs.size ? ` Give the account write access to ${[...writableDirs].join(' and ')}.` : ''
     console.error(`1. Create the Linux system user and group ${serviceName}. Give the account access to the release and the configured operations.${writableNote}
 2. Save the rendered unit to /etc/systemd/system/${unitName}.
-3. In Owner Web Jarvis, pair device ${deviceId} with platform ${platform}.
+3. In Owner Web Hespera, pair device ${deviceId} with platform ${platform}.
 4. Set ${tokenEnv}=<pairing code> in ${environmentFile} (root-owned, mode 0600).
 5. Run the following commands.
    sudo systemctl daemon-reload

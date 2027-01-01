@@ -1,8 +1,8 @@
-# Shiloh desktop companion
+# Hespera desktop companion
 
 The companion has its own compact window. Click the avatar or right-click it to open its menu. Drag the grip at the top to move it. Use the menu to dock it at either side of the current display or switch between the avatar and orb. The tray icon toggles the companion. The tray menu also opens the existing Desktop window and Quick Controls.
 
-Quick Controls use Ctrl+Shift+Space by default and Super+Shift+Space on macOS. Change the combination in Desktop settings. Chat sends to the current role. Progress, Devices, and Workflows use your connected Shiloh instance. The instance must grant companion controls to this particular device before it can act on your behalf. Approval and loop prompts use the current request from Shiloh.
+Quick Controls use Ctrl+Shift+Space by default and Super+Shift+Space on macOS. Change the combination in Desktop settings. Chat sends to the current role. Progress, Devices, and Workflows use your connected Hespera instance. The instance must grant companion controls to this particular device before it can act on your behalf. Approval and loop prompts use the current request from Hespera.
 
 Drop one regular file of up to 6 MiB on the avatar. Choose a destination, review the file name and size, then confirm the send. A device transfer can use the direct connection with server fallback, or use the server explicitly. A workflow task book attachment must be UTF-8 Markdown of up to 8 KiB. The desktop keeps the selected bytes in memory for two minutes.
 

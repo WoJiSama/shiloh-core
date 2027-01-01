@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Keep the installed macOS bundle path stable across in-place updates. -->
+  <key>CFBundleDisplayName</key>
+  <string>Hespera</string>
+  <key>CFBundleName</key>
+  <string>Hespera</string>
+</dict>
+</plist>

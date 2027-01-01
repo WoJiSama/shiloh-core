@@ -882,20 +882,25 @@ pub(crate) fn companion_discard_drop(state: State<'_, Companion>, id: String) {
     }
 }
 
-pub(crate) fn take_drop(app: &AppHandle, id: &str, epoch: &str) -> Result<(String, Vec<u8>), String> {
+pub(crate) fn staged_drop(app: &AppHandle, id: &str, epoch: &str, consume: bool) -> Result<(String, Vec<u8>), String> {
     let state = app.state::<Companion>();
     let mut staged = state.dropped.lock().map_err(|_| "drop-invalid")?;
     if staged.as_ref().is_none_or(|file| file.preview.id != id || file.epoch != epoch || file.created.elapsed() > DROP_LIFETIME) {
         return Err("drop-expired".into());
     }
-    let file = staged.take().ok_or("drop-expired")?;
-    Ok((file.preview.name, file.data))
+    if consume {
+        let file = staged.take().ok_or("drop-expired")?;
+        Ok((file.preview.name, file.data))
+    } else {
+        let file = staged.as_ref().ok_or("drop-expired")?;
+        Ok((file.preview.name.clone(), file.data.clone()))
+    }
 }
 
 #[tauri::command]
 pub(crate) async fn companion_send_drop(app: AppHandle, id: String, target: String, relay: bool) -> Result<(), String> {
     let epoch = app.state::<crate::enrollment::Enrollment>().active_epoch().ok_or("drop-expired")?;
-    let (_, data) = take_drop(&app, &id, &epoch)?;
+    let (_, data) = staged_drop(&app, &id, &epoch, true)?;
     crate::direct::send_companion_file(&app, &epoch, &target, data, relay).await
 }
 

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Shiloh Desktop",
+  "productName": "Hespera",
   "version": "0.2.3",
   "identifier": "app.shiloh.desktop",
   "build": {
@@ -14,7 +14,7 @@
     "macOSPrivateApi": true,
     "windows": [{
       "label": "main",
-      "title": "Shiloh Desktop",
+      "title": "Hespera",
       "width": 430,
       "height": 620,
       "minWidth": 360,
@@ -25,7 +25,7 @@
     }, {
       "label": "pet",
       "url": "index.html?view=pet",
-      "title": "Shiloh Companion",
+      "title": "Hespera Companion",
       "width": 176,
       "height": 134,
       "transparent": true,
@@ -40,7 +40,7 @@
     }, {
       "label": "commander",
       "url": "index.html?view=commander",
-      "title": "Shiloh Quick Controls",
+      "title": "Hespera Quick Controls",
       "width": 430,
       "height": 530,
       "minWidth": 350,
@@ -86,7 +86,6 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMwRThCNEFGMDQxM0UyMjgKUldRbzRoTUVyN1Rvd0s2VmJuZEV1cGZjSFF2VnIzaUtFZmZUWEVTQnBiVEhuaUtOa3lLRzZIRHMK",
       "endpoints": [
-        "https://124.223.95.142:8788/downloads/latest.json",
         "https://github.com/WoJiSama/shiloh-core/releases/latest/download/latest.json"
       ]
     }

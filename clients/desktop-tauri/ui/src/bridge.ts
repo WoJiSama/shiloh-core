@@ -4,6 +4,8 @@
   enrollmentEpoch?: string
   verificationCode?: string
   lastError?: string
+  credentialStorage?: 'privateFile' | 'systemKeyring'
+  hubProtocol?: 'http' | 'https'
   phase: string
 }
 
@@ -38,6 +40,10 @@ export interface UpdateInfo {
   notes?: string
   date?: string
 }
+
+export type UpdateCheckResult =
+  | { status: 'available' | 'current'; info: UpdateInfo }
+  | { status: 'error'; code: string }
 
 export interface UpdateProgress {
   downloaded: number

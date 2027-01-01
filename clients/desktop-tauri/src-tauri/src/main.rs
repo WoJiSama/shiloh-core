@@ -72,6 +72,29 @@ async fn enroll(app: AppHandle, bundle: String, allow_insecure_http: Option<bool
 }
 
 #[tauri::command]
+fn pending_enrollment_link(enrollment: State<'_, Enrollment>) -> bool {
+    enrollment.pending_link.lock().is_ok_and(|pending| pending.is_some())
+}
+
+#[tauri::command]
+async fn retry_enrollment_link(app: AppHandle, allow_insecure_http: bool) -> Result<(), String> {
+    if !allow_insecure_http { return Err("enroll-https-required".into()); }
+    let enrollment = app.state::<Enrollment>();
+    let generation = enrollment.generation();
+    let guard = enrollment.gate.lock().await;
+    if generation.cancelled.is_cancelled() { return Err("enroll-cancelled".into()); }
+    let bundle = enrollment.pending_link.lock().map_err(|_| "enroll-invite-format")?
+        .take().ok_or("enroll-invite-format")?;
+    let result = enrollment::enroll_bundle_locked(&app, bundle.as_str(), true, &guard).await;
+    if matches!(result.as_ref().err().map(String::as_str), Some("enroll-hub-unreachable" | "enroll-hub-rejected")) {
+        if let Ok(mut pending) = enrollment.pending_link.lock() {
+            pending.get_or_insert(bundle);
+        }
+    }
+    result
+}
+
+#[tauri::command]
 async fn unpair_device(app: AppHandle) -> Result<(), String> {
     enrollment::unpair(&app).await
 }
@@ -133,9 +156,17 @@ fn submit_link(app: AppHandle, link: &str) {
             return;
         }
     };
+    let generation = app.state::<Enrollment>().generation();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = enrollment::enroll_bundle(&app, bundle.as_str()).await {
-            app.state::<Enrollment>().report_error(&app, error);
+        let enrollment = app.state::<Enrollment>();
+        let guard = enrollment.gate.lock().await;
+        if generation.cancelled.is_cancelled() { return; }
+        let allow_http = enrollment::allow_insecure_http_env();
+        if let Err(error) = enrollment::enroll_bundle_locked(&app, bundle.as_str(), allow_http, &guard).await {
+            if error == "enroll-https-required" && enrollment::requires_http_opt_in(bundle.as_str()) {
+                if let Ok(mut pending) = enrollment.pending_link.lock() { *pending = Some(bundle); }
+            }
+            enrollment.report_error(&app, error);
         }
     });
 }
@@ -144,6 +175,7 @@ fn submit_bootstrap(app: AppHandle) {
     if !std::env::args_os().any(|arg| arg == "--bootstrap-stdin") {
         return;
     }
+    let generation = app.state::<Enrollment>().generation();
     tauri::async_runtime::spawn(async move {
         let input = tokio::task::spawn_blocking(|| {
             let mut bundle = Zeroizing::new(String::new());
@@ -155,9 +187,14 @@ fn submit_bootstrap(app: AppHandle) {
             Ok::<_, &str>(bundle)
         }).await;
 
+        let enrollment = app.state::<Enrollment>();
+        let guard = enrollment.gate.lock().await;
+        if generation.cancelled.is_cancelled() { return; }
         let result = match input {
             Ok(Ok(bundle)) => match enrollment::normalize_input(bundle.as_str()) {
-                Ok(normalized) => enrollment::enroll_bundle(&app, normalized.as_str()).await,
+                Ok(normalized) => enrollment::enroll_bundle_locked(
+                    &app, normalized.as_str(), enrollment::allow_insecure_http_env(), &guard,
+                ).await,
                 Err(error) => Err(error),
             },
             _ => Err("Could not read an invitation from standard input".into()),
@@ -169,7 +206,7 @@ fn submit_bootstrap(app: AppHandle) {
 }
 
 fn install_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Shiloh Desktop / 打开主窗口", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Hespera / 打开主窗口", true, None::<&str>)?;
     let pet = MenuItem::with_id(app, "pet", "Show or hide companion / 显示或隐藏桌宠", true, None::<&str>)?;
     let reset_pet = MenuItem::with_id(app, "pet-reset", "Bring companion to main display / 找回桌宠到主屏", true, None::<&str>)?;
     let passthrough = MenuItem::with_id(app, "pet-passthrough", "Toggle click-through / 切换鼠标穿透", true, None::<&str>)?;
@@ -177,16 +214,16 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     let check_update = MenuItem::with_id(app, "check-update", "Check for updates / 检查更新", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Hide window / 隐藏窗口", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
-    let review = MenuItem::with_id(app, "review-agy-profile", "Review agy profile", true, None::<&str>)?;
+    let review = MenuItem::with_id(app, "review-agy-profile", "Review editor settings / 查看编辑器设置", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
-    let sync = MenuItem::with_id(app, "sync-cli-config", "Review and sync CLI configuration", true, None::<&str>)?;
+    let sync = MenuItem::with_id(app, "sync-cli-config", "Review and sync tool settings / 查看并同步工具设置", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit / 退出", true, None::<&str>)?;
     #[cfg(target_os = "windows")]
     let menu = Menu::with_items(app, &[&open, &pet, &reset_pet, &passthrough, &commander, &check_update, &hide, &review, &sync, &quit])?;
     #[cfg(not(target_os = "windows"))]
     let menu = Menu::with_items(app, &[&open, &pet, &reset_pet, &passthrough, &commander, &check_update, &hide, &quit])?;
     let mut builder = TrayIconBuilder::with_id("shiloh-desktop")
-        .tooltip("Shiloh Desktop")
+        .tooltip("Hespera")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -196,16 +233,8 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
             "pet-passthrough" => companion::toggle_pet_passthrough(app),
             "commander" => companion::toggle_commander(app),
             "check-update" => {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok(info) = update::check_inner(&handle).await {
-                        if !info.available {
-                            open_window(&handle);
-                        }
-                    } else {
-                        open_window(&handle);
-                    }
-                });
+                open_window(app);
+                tauri::async_runtime::spawn(update::check_from_tray(app.clone()));
             }
             "hide" => hide_main_window(app),
             #[cfg(target_os = "windows")]
@@ -385,9 +414,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             desktop_state,
             enroll,
+            pending_enrollment_link,
+            retry_enrollment_link,
             unpair_device,
             update::app_version,
             update::check_update,
+            update::take_update_check_result,
             update::install_update,
             autostart_enabled,
             set_autostart,
@@ -401,6 +433,7 @@ fn main() {
             screen::cancel_region,
             pet_link::pet_status,
             pet_link::pet_action,
+            pet_link::pet_cancel_action,
             direct::direct_state,
             direct::direct_configure,
             direct::direct_send,
@@ -425,7 +458,7 @@ fn main() {
             companion::companion_send_drop,
         ])
         .build(tauri::generate_context!())
-        .expect("could not start Shiloh Desktop");
+        .expect("could not start Hespera");
     app.run(|_app, _event| {
         #[cfg(target_os = "macos")]
         match _event {

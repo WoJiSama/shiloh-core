@@ -32,7 +32,7 @@ describe('desktop UI', () => {
     expect(view.find('.verification').exists()).toBe(false)
     expect(view.text()).toContain('已连接')
     view.unmount()
-    expect(stop).toHaveBeenCalledTimes(6)
+    expect(stop).toHaveBeenCalledTimes(7)
   })
 
   it('collects and copies clipboard entries with origin only after opt in', async () => {
@@ -343,7 +343,7 @@ describe('desktop UI', () => {
     expect(view.get('.brand').text()).not.toContain('Shiloh')
     expect(view.find('[data-testid="inline-http-option"]').exists()).toBe(false)
 
-    const httpInvite = 'http://192.168.1.20:8080/enroll?bundle=lan1'
+    const httpInvite = JSON.stringify({ hub: 'http://192.168.1.20:8080' })
     await view.get('.invite-input').setValue(httpInvite)
     expect(view.find('[data-testid="inline-http-option"]').exists()).toBe(true)
 
@@ -369,7 +369,8 @@ describe('desktop UI', () => {
   it('preserves pasted clipboard invitation in input on failure and shows inline HTTP toggle on enroll-https-required', async () => {
     const view = mount(App)
     await flushPromises()
-    const bundle = 'shiloh://enroll?bundle=http-inside'
+    const encoded = Buffer.from(JSON.stringify({ hub: 'http://192.168.1.20:8080' })).toString('base64url')
+    const bundle = `shiloh://enroll?bundle=${encoded}`
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === 'read_clipboard') return { text: bundle, sourceApp: 'Browser' }
       if (command === 'enroll') throw 'enroll-https-required'
@@ -389,6 +390,44 @@ describe('desktop UI', () => {
     await flushPromises()
     expect(invoke).toHaveBeenCalledWith('enroll', { bundle, allowInsecureHttp: true })
     expect((view.get('.invite-input').element as HTMLInputElement).value).toBe('')
+    view.unmount()
+  })
+
+  it('offers local HTTP permission for pasted and retained deep-link invitations', async () => {
+    let pendingLink = true
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === 'pending_enrollment_link') return pendingLink
+      if (command === 'retry_enrollment_link') { pendingLink = false; return undefined }
+      return { phase: pendingLink ? 'error' : 'pending', connected: false,
+        ...(pendingLink ? { lastError: 'enroll-https-required' } : { verificationCode: '123456' }) }
+    })
+    const view = mount(App)
+    await flushPromises()
+    expect(view.get('.invite-input').element).toHaveProperty('value', '')
+    expect(view.get('[data-testid="inline-http-retry"]').attributes()).toHaveProperty('disabled')
+    await view.get('[data-testid="inline-http-toggle"]').setValue(true)
+    await view.get('[data-testid="inline-http-retry"]').trigger('click')
+    await flushPromises()
+    expect(invoke).toHaveBeenCalledWith('retry_enrollment_link', { allowInsecureHttp: true })
+    expect(view.get('.verification').text()).toBe('123456')
+    view.unmount()
+  })
+
+  it('selects and updates the settings card for all tray check outcomes', async () => {
+    const view = mount(App)
+    await flushPromises()
+    const cases = [
+      [{ status: 'available', info: { available: true, currentVersion: '0.2.3', version: '0.2.4' } }, '0.2.4'],
+      [{ status: 'current', info: { available: false, currentVersion: '0.2.3' } }, '已是最新版本'],
+      [{ status: 'error', code: 'update-check-timeout' }, '检查更新超时'],
+    ] as const
+    for (const [result, label] of cases) {
+      await view.get('.tabs button:first-child').trigger('click')
+      expect(view.find('[data-testid="update-card"]').exists()).toBe(false)
+      events.get('update-check-result')?.(result)
+      await flushPromises()
+      expect(view.get('[data-testid="update-card"]').text()).toContain(label)
+    }
     view.unmount()
   })
 

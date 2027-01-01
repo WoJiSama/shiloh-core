@@ -15,19 +15,19 @@ use url::Url;
 
 use crate::enrollment;
 
-const DEFAULT_UPDATER_ENDPOINTS: &[&str] = &[
-    "https://124.223.95.142:8788/downloads/latest.json",
-    "https://github.com/WoJiSama/shiloh-core/releases/latest/download/latest.json",
-];
+const OFFICIAL_UPDATER_ENDPOINT: &str =
+    "https://github.com/WoJiSama/shiloh-core/releases/latest/download/latest.json";
 
 pub struct UpdaterState {
     busy: tokio::sync::Mutex<()>,
+    tray_result: std::sync::Mutex<Option<UpdateCheckResult>>,
 }
 
 impl Default for UpdaterState {
     fn default() -> Self {
         Self {
             busy: tokio::sync::Mutex::new(()),
+            tray_result: std::sync::Mutex::new(None),
         }
     }
 }
@@ -46,6 +46,14 @@ pub struct UpdateInfo {
 }
 
 #[derive(Clone, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum UpdateCheckResult {
+    Available { info: UpdateInfo },
+    Current { info: UpdateInfo },
+    Error { code: String },
+}
+
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateProgress {
     downloaded: u64,
@@ -54,7 +62,7 @@ struct UpdateProgress {
     stage: &'static str,
 }
 
-fn build_endpoints(paired_hub: Option<&str>) -> Vec<Url> {
+fn build_endpoints(paired_hub: Option<&str>, override_endpoint: Option<&str>) -> Vec<Url> {
     let mut urls = Vec::new();
     if let Some(hub) = paired_hub {
         if let Ok(url) = enrollment::endpoint_for(hub, "/downloads/latest.json", false) {
@@ -63,9 +71,11 @@ fn build_endpoints(paired_hub: Option<&str>) -> Vec<Url> {
             }
         }
     }
-    for raw in DEFAULT_UPDATER_ENDPOINTS {
+    for raw in override_endpoint.into_iter().chain([OFFICIAL_UPDATER_ENDPOINT]) {
         if let Ok(url) = Url::parse(raw) {
-            if !urls.iter().any(|existing| existing == &url) {
+            if url.scheme() == "https" && url.host().is_some() && url.username().is_empty()
+                && url.password().is_none() && url.fragment().is_none() && !urls.contains(&url)
+            {
                 urls.push(url);
             }
         }
@@ -80,7 +90,8 @@ async fn resolve_endpoints() -> Vec<Url> {
     .await
     .ok()
     .flatten();
-    build_endpoints(hub.as_deref())
+    let override_endpoint = std::env::var("SHILOH_UPDATE_ENDPOINT").ok();
+    build_endpoints(hub.as_deref(), override_endpoint.as_deref())
 }
 
 fn emit_update(app: &AppHandle, info: &UpdateInfo) {
@@ -107,7 +118,10 @@ pub async fn check_inner(app: &AppHandle) -> Result<UpdateInfo, String> {
         .build()
         .map_err(|_| "update-unavailable".to_owned())?;
     let current_version = env!("CARGO_PKG_VERSION").to_owned();
-    match updater.check().await.map_err(|_| "update-check-failed".to_owned())? {
+    let update = tokio::time::timeout(Duration::from_secs(25), updater.check())
+        .await.map_err(|_| "update-check-timeout".to_owned())?
+        .map_err(|_| "update-check-failed".to_owned())?;
+    match update {
         Some(update) => {
             let info = UpdateInfo {
                 available: true,
@@ -132,6 +146,23 @@ pub async fn check_inner(app: &AppHandle) -> Result<UpdateInfo, String> {
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
     check_inner(&app).await
+}
+
+pub async fn check_from_tray(app: AppHandle) {
+    let result = match check_inner(&app).await {
+        Ok(info) if info.available => UpdateCheckResult::Available { info },
+        Ok(info) => UpdateCheckResult::Current { info },
+        Err(code) => UpdateCheckResult::Error { code },
+    };
+    if let Ok(mut pending) = app.state::<UpdaterState>().tray_result.lock() {
+        *pending = Some(result.clone());
+    }
+    let _ = app.emit_to("main", "update-check-result", result);
+}
+
+#[tauri::command]
+pub fn take_update_check_result(state: tauri::State<'_, UpdaterState>) -> Option<UpdateCheckResult> {
+    state.tray_result.lock().ok()?.take()
 }
 
 #[tauri::command]
@@ -401,16 +432,17 @@ mod tests {
 
     #[test]
     fn updater_endpoints_prefer_paired_https_hub_and_deduplicate() {
-        let custom = build_endpoints(Some("https://hub.example:9443"));
+        let custom = build_endpoints(Some("https://hub.example:9443"), Some("https://mirror.example/update.json"));
         assert_eq!(custom[0].as_str(), "https://hub.example:9443/downloads/latest.json");
+        assert_eq!(custom[1].as_str(), "https://mirror.example/update.json");
+        assert_eq!(custom[2].as_str(), OFFICIAL_UPDATER_ENDPOINT);
         assert_eq!(custom.len(), 3);
 
-        let same_as_default = build_endpoints(Some("https://124.223.95.142:8788"));
-        assert_eq!(same_as_default[0].as_str(), "https://124.223.95.142:8788/downloads/latest.json");
-        assert_eq!(same_as_default.len(), 2);
+        let same_as_default = build_endpoints(None, Some(OFFICIAL_UPDATER_ENDPOINT));
+        assert_eq!(same_as_default.len(), 1);
 
-        let insecure_ignored = build_endpoints(Some("http://124.223.95.142:8787"));
-        assert_eq!(insecure_ignored[0].as_str(), "https://124.223.95.142:8788/downloads/latest.json");
-        assert_eq!(insecure_ignored.len(), 2);
+        let insecure_ignored = build_endpoints(Some("http://hub.example"), Some("http://mirror.example"));
+        assert_eq!(insecure_ignored[0].as_str(), OFFICIAL_UPDATER_ENDPOINT);
+        assert_eq!(insecure_ignored.len(), 1);
     }
 }

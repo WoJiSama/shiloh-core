@@ -267,7 +267,7 @@ mod windows {
     const CONFIG: &str = "snapshot.json";
     const LOCAL_LIMIT: u64 = BODY_LIMIT as u64 + 4096;
     const LOCK: &str = "write-lock";
-    const STORAGE_ERROR: &str = "Could not verify the Shiloh CLI configuration directory";
+    const STORAGE_ERROR: &str = "Could not verify the Hespera CLI configuration directory";
     static REVIEW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     struct Storage {
@@ -400,11 +400,11 @@ mod windows {
                 tokio::task::spawn_blocking(move || storage.update(None, current))
                     .await.map_err(|_| STORAGE_ERROR)?.map_err(|_| STORAGE_ERROR)?;
             }
-            return Ok("Hub access revoked. The Shiloh CLI configuration has been cleared.");
+            return Ok("Hub access revoked. The Hespera CLI configuration has been cleared.");
         };
         let next = snapshot.revision();
         if state == State::Managed && current == next {
-            return Ok("Shiloh CLI configuration is current.");
+            return Ok("Hespera CLI configuration is current.");
         }
         if !(can_receive(&current, &snapshot) || (state == State::Revoked && current == next)) {
             return Err("The Hub revision would roll back or replace an accepted revision");
@@ -416,7 +416,7 @@ mod windows {
         }
         if !clears_prior_generation {
             let prompt = format!(
-                "Apply Shiloh CLI configuration from {}?\n\nHub: {}\nGeneration: {}\nVersion: {}\nItems: {}\nDigest: {}",
+                "Apply Hespera CLI configuration from {}?\n\nHub: {}\nGeneration: {}\nVersion: {}\nItems: {}\nDigest: {}",
                 source, identity.hub, next.generation, next.version, snapshot.items.len(), next.digest,
             );
             let accepted = tokio::task::spawn_blocking(move || {
@@ -432,14 +432,14 @@ mod windows {
                 Reply::Revoked => {
                     tokio::task::spawn_blocking(move || storage.update(None, current))
                         .await.map_err(|_| STORAGE_ERROR)?.map_err(|_| STORAGE_ERROR)?;
-                    return Ok("Hub access revoked. The Shiloh CLI configuration has been cleared.");
+                    return Ok("Hub access revoked. The Hespera CLI configuration has been cleared.");
                 }
             }
         }
         if enrollment.phase() == Phase::Revoked {
             tokio::task::spawn_blocking(move || storage.update(None, current))
                 .await.map_err(|_| STORAGE_ERROR)?.map_err(|_| STORAGE_ERROR)?;
-            return Ok("Hub access revoked. The Shiloh CLI configuration has been cleared.");
+            return Ok("Hub access revoked. The Hespera CLI configuration has been cleared.");
         }
         if enrollment.phase() != Phase::Approved {
             return Err("Desktop enrollment changed during local review");
@@ -460,10 +460,10 @@ mod windows {
                     }
                     storage.update(None, next)
                 }).await.map_err(|_| STORAGE_ERROR)?.map_err(|_| STORAGE_ERROR)?;
-                Ok("Hub access revoked. The Shiloh CLI configuration has been cleared.")
+                Ok("Hub access revoked. The Hespera CLI configuration has been cleared.")
             }
-            Ok(Reply::Snapshot(_)) => Ok("Shiloh CLI configuration synced."),
-            Err(_) => Ok("Shiloh CLI configuration synced locally. The Hub diagnostic is pending."),
+            Ok(Reply::Snapshot(_)) => Ok("Hespera CLI configuration synced."),
+            Err(_) => Ok("Hespera CLI configuration synced locally. The Hub diagnostic is pending."),
         }
     }
 

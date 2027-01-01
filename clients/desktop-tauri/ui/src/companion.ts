@@ -1,4 +1,4 @@
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import { invoke } from './bridge'
 import { builtInSkins, parseSkin, type Palette } from './local'
@@ -12,13 +12,14 @@ export interface PetSignal {
   title?: string
 }
 export interface PetStatus { enabled: boolean; signal?: PetSignal }
-export interface PetReply { ok: boolean; message: string; runId?: string }
+export interface PetReply { ok: boolean; message: string; runId?: string; errorCode?: string; truncated?: boolean }
 export interface CaptureDisplay { id: number; name: string; width: number; height: number }
 export interface CaptureResult { id: string; png: string }
 export interface WorkflowOption { id: string; title: string }
 export interface ProgressSummary { active: number; pending: number; online: number }
 export interface PetCommand {
   action: 'approve' | 'reject' | 'add_round' | 'status' | 'chat' | 'device' | 'workflow' | 'draft'
+  requestId?: string
   revision?: number
   target?: string
   message?: string
@@ -27,6 +28,68 @@ export interface PetCommand {
 }
 
 export function petAction(command: PetCommand) { return invoke<PetReply>('pet_action', { command }) }
+
+export function usePetRequest() {
+  const pending = ref(false)
+  const elapsed = ref(0)
+  let activeId: string | undefined
+  let retry: { id: string; command: string; expires: number } | undefined
+
+  async function run(command: PetCommand): Promise<PetReply> {
+    if (activeId) throw 'pet-busy'
+    const serialized = JSON.stringify(command)
+    if (retry?.command !== serialized || retry.expires < Date.now()) {
+      retry = { id: crypto.randomUUID(), command: serialized, expires: Date.now() + 4 * 60_000 }
+    }
+    const id = activeId = retry.id
+    const start = Date.now()
+    elapsed.value = 0
+    pending.value = true
+    const timer = setInterval(() => { elapsed.value = Math.floor((Date.now() - start) / 1000) }, 1000)
+    try {
+      const reply = await petAction({ ...command, requestId: id })
+      if (!['busy', 'timeout', 'turn_unknown'].includes(reply.errorCode ?? '') && retry?.id === id) retry = undefined
+      return reply
+    } catch (error) {
+      if (!['pet-cancelled', 'pet-timeout', 'pet-offline', 'pet-busy', 'pet-upload-failed'].includes(String(error)) && retry?.id === id) retry = undefined
+      throw error
+    } finally {
+      clearInterval(timer)
+      activeId = undefined
+      pending.value = false
+    }
+  }
+
+  function stop() {
+    if (activeId) void invoke('pet_cancel_action', { requestId: activeId }).catch(() => {})
+  }
+
+  function reset() { stop(); retry = undefined }
+  return { run, stop, reset, pending, elapsed }
+}
+
+export function petErrorText(error: unknown, labels: CompanionLabels): string {
+  switch (error instanceof Error ? error.message : error) {
+    case 'no_model': return labels.noModel
+    case 'budget_exhausted': return labels.budgetExhausted
+    case 'rate_limited': return labels.rateLimited
+    case 'busy': case 'pet-busy': return labels.requestBusy
+    case 'timeout': return labels.modelTimeout
+    case 'turn_unknown': return labels.turnUnknown
+    case 'pet-timeout': return labels.requestTimeout
+    case 'unauthorized': return labels.requestUnauthorized
+    case 'invalid_request': case 'pet-invalid': case 'pet-stale': case 'drop-expired': case 'capture-expired': return labels.requestInvalid
+    case 'pet-cancelled': return labels.waitCancelled
+    case 'pet-upload-failed': return labels.attachmentUploadFailed
+    case 'pet-offline': return labels.offline
+    default: return labels.failed
+  }
+}
+
+export function petReplyText(reply: PetReply, labels: CompanionLabels): string {
+  if (!reply.ok) return petErrorText(reply.errorCode, labels)
+  return reply.truncated ? `${reply.message}\n\n${labels.replyTruncated}` : reply.message
+}
 
 export function clampPetSize(value: unknown, fallback = 72): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
@@ -140,6 +203,18 @@ const en = {
   noDevicesHint: 'Pair another device in Hespera Console, or make sure devices are online on the same LAN, then refresh.',
   refreshDevices: 'Refresh devices',
   send: 'Send', failed: 'Could not complete this action. Refresh and try again.',
+  stopWaiting: 'Stop waiting', elapsedUnit: 's', waitCancelled: 'Stopped waiting. The Hub may still finish this request. Send it again to retrieve its result.',
+  noModel: 'No eligible model is available. Configure a chat model in Hespera Console.',
+  budgetExhausted: 'The daily model budget is exhausted. Try again after it resets.',
+  rateLimited: 'The model provider is limiting requests. Try again shortly.',
+  requestBusy: 'The Hub is handling another request for this device. Try again shortly.',
+  requestTimeout: 'The request timed out. Try again to check for a result.',
+  turnUnknown: 'The model may have processed this request. Check the conversation before sending another message.',
+  modelTimeout: 'The model request timed out. Check the conversation before sending another message.',
+  requestUnauthorized: 'Hespera could not authorize the request. Check companion access and model credentials in Console.',
+  requestInvalid: 'The request or attachment is invalid or has expired. Review it and try again.',
+  attachmentUploadFailed: 'The attachment could not be uploaded. Check the connection and try again.',
+  replyTruncated: 'This reply was shortened to fit the desktop display.',
   chooseScreen: 'Display', currentScreen: 'Current display', takeScreen: 'Select screenshot region', captureExplain: 'Drag to select a region. Press Esc to cancel.',
   confirmCapture: 'Capture region', cancel: 'Cancel', preview: 'Screenshot preview', clearPreview: 'Discard preview',
   confirmScreenshot: 'Send this screenshot to the current role', confirmShare: 'Send the selected file to this destination',
@@ -182,6 +257,18 @@ const zh: Record<keyof typeof en, string> = {
   noDevicesHint: '请先在 Hespera 控制台完成设备配对，或确认其他设备已上线并处于同一局域网后刷新重试。',
   refreshDevices: '刷新设备',
   send: '发送', failed: '操作失败，请刷新后重试。',
+  stopWaiting: '停止等待', elapsedUnit: '秒', waitCancelled: '已停止等待。Hub 仍可能完成此请求，重新发送可获取结果。',
+  noModel: '没有可用的模型。请在 Hespera 控制台配置对话模型。',
+  budgetExhausted: '每日模型调用额度已用完，请在额度重置后重试。',
+  rateLimited: '模型服务限制了请求频率，请稍后重试。',
+  requestBusy: 'Hub 正在处理此设备的另一个请求，请稍后重试。',
+  requestTimeout: '请求超时，请重试以查看结果。',
+  turnUnknown: '模型可能已经处理了本次请求。请先查看对话记录，再发送新消息。',
+  modelTimeout: '模型请求超时。请先查看对话记录，再发送新消息。',
+  requestUnauthorized: 'Hespera 未能授权此请求，请在控制台检查桌宠权限和模型凭据。',
+  requestInvalid: '请求或附件无效或已过期，请检查后重试。',
+  attachmentUploadFailed: '无法上传附件，请检查连接后重试。',
+  replyTruncated: '回复内容过长，桌面端仅显示其中一部分。',
   chooseScreen: '显示器', currentScreen: '当前显示器', takeScreen: '选区截图', captureExplain: '拖动选择截图区域，按 Esc 取消。',
   confirmCapture: '截取所选区域', cancel: '取消', preview: '截图预览', clearPreview: '丢弃预览',
   confirmScreenshot: '将此截图发送给当前角色', confirmShare: '将所选文件发送到此目的地',
@@ -191,6 +278,8 @@ const zh: Record<keyof typeof en, string> = {
   shortcut: '快捷控制热键', shortcutSave: '保存热键', shortcutSaved: '热键已保存',
   shortcutHint: '请输入组合键，例如 Ctrl+Shift+Space。', captureFailed: '无法截取所选区域。',
 }
+
+type CompanionLabels = Record<keyof typeof en, string>
 
 export function useCompanionText() {
   const { locale, setLocale, theme, setTheme } = useUiPreferences()

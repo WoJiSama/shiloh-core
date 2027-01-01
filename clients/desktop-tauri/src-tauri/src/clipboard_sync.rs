@@ -102,9 +102,9 @@ fn safe_text(value: &ClipboardText, require_known_source: bool) -> bool {
 
     let app: String = value.source_app.to_ascii_lowercase().chars()
         .filter(|ch| ch.is_ascii_alphanumeric()).collect();
-    if value.source_app != "Shiloh Console" && ["1password", "bitwarden", "keepass", "lastpass", "dashlane", "applepasswords",
+    if value.source_app != "Hespera Console" && ["1password", "bitwarden", "keepass", "lastpass", "dashlane", "applepasswords",
         "icloudpasswords", "passwordmanager", "enpass", "roboform", "protonpass", "nordpass",
-        "keeper", "passwords", "shiloh"].iter().any(|name| app.contains(*name)) {
+        "keeper", "passwords", "shiloh", "hespera"].iter().any(|name| app.contains(*name)) {
         return false;
     }
 

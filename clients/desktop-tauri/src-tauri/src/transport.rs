@@ -21,7 +21,7 @@ use tokio_tungstenite::{
 };
 
 use crate::{
-    enrollment::{self, Enrollment, Identity, Phase},
+    enrollment::{self, Enrollment, EnrollmentGeneration, Identity, Phase},
     jobs::{Jobs, LiveTurn},
     now_ms, pet_link,
     protocol::{Capability, DeviceProtocolV2Frame as Frame, JobCapability, NotificationIndicator, Opened, RiskTier, DEVICE_PROTOCOL_V2_MAX_FRAME_BYTES},
@@ -44,82 +44,76 @@ const OUTBOUND_BUFFER: usize = 16;
 pub async fn supervise(app: AppHandle, data_dir: PathBuf) {
     let enrollment = app.state::<Enrollment>();
     loop {
-        // Serialize the read with enrollment so a freshly written credential is observed.
-        let current = {
+        // Snapshot the generation and its credentials under the vault gate.
+        let (generation, current) = {
             let _guard = enrollment.gate.lock().await;
-            tokio::task::spawn_blocking(enrollment::load)
+            let generation = enrollment.generation();
+            let current = tokio::task::spawn_blocking(enrollment::load)
                 .await
                 .map_err(|_| "enroll-vault-unavailable".to_string())
-                .and_then(|result| result)
+                .and_then(|result| result);
+            (generation, current)
         };
         match current {
             Ok(Some(identity)) if identity.device_id.is_some() => {
-                supervise_identity(&app, &enrollment, &data_dir, &identity).await;
-            }
-            Ok(_) => {
-                if enrollment.phase() != Phase::Error {
-                    enrollment.set(&app, Phase::Unenrolled, None, false);
+                tokio::select! {
+                    biased;
+                    _ = generation.cancelled.cancelled() => continue,
+                    _ = supervise_identity(&app, &enrollment, &generation, &data_dir, &identity) => {}
                 }
             }
+            Ok(_) => {
+                enrollment.with_generation(&generation, || {
+                    if enrollment.phase() != Phase::Error {
+                        enrollment.set(&app, Phase::Unenrolled, None, false);
+                    }
+                });
+            }
             Err(error) => {
-                enrollment.set_with_error(&app, Phase::Error, None, false, Some(error));
+                enrollment.with_generation(&generation, || {
+                    enrollment.set_with_error(&app, Phase::Error, None, false, Some(error));
+                });
                 tokio::select! {
-                    _ = enrollment.changed.notified() => {}
+                    _ = generation.cancelled.cancelled() => {}
                     _ = time::sleep(Duration::from_secs(5)) => {}
                 }
                 continue;
             }
         }
-        enrollment.changed.notified().await;
+        generation.cancelled.cancelled().await;
     }
 }
 
-async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: &Path, identity: &Identity) {
+async fn supervise_identity(
+    app: &AppHandle,
+    enrollment: &Enrollment,
+    generation: &EnrollmentGeneration,
+    data_dir: &Path,
+    identity: &Identity,
+) {
     let Some(partition) = identity.storage_partition() else { return };
     let mut runtime = None;
     let mut attempts = 0;
+    let set_status = |phase, error| enrollment.with_generation(generation, || {
+        enrollment.set_with_error(app, phase, Some(identity), false, error);
+    }).is_some();
     loop {
-        if enrollment.phase() == Phase::Unenrolled {
-            return;
-        }
         match enrollment::check_status(&enrollment.client, identity).await {
             Ok(Phase::Pending) => {
-                if enrollment.phase() == Phase::Unenrolled {
-                    return;
-                }
-                enrollment.set(app, Phase::Pending, Some(identity), false);
-                tokio::select! {
-                    _ = enrollment.changed.notified() => {
-                        if enrollment.phase() == Phase::Unenrolled { return; }
-                    }
-                    _ = time::sleep(Duration::from_secs(3)) => {}
-                }
+                if !set_status(Phase::Pending, None) { return; }
+                time::sleep(Duration::from_secs(3)).await;
                 continue;
             }
             Ok(Phase::Approved) => {
-                if enrollment.phase() == Phase::Unenrolled {
-                    return;
-                }
-                enrollment.set(app, Phase::Approved, Some(identity), false);
+                if !set_status(Phase::Approved, None) { return; }
             }
             Ok(phase) => {
-                if enrollment.phase() == Phase::Unenrolled {
-                    return;
-                }
-                enrollment.set(app, phase, Some(identity), false);
+                set_status(phase, None);
                 return;
             }
             Err(error) => {
-                if enrollment.phase() == Phase::Unenrolled {
-                    return;
-                }
-                enrollment.set_with_error(app, Phase::Error, Some(identity), false, Some(error));
-                tokio::select! {
-                    _ = enrollment.changed.notified() => {
-                        if enrollment.phase() == Phase::Unenrolled { return; }
-                    }
-                    _ = time::sleep(backoff(attempts)) => {}
-                }
+                if !set_status(Phase::Error, Some(error)) { return; }
+                time::sleep(backoff(attempts)).await;
                 attempts = (attempts + 1).min(8);
                 continue;
             }
@@ -129,41 +123,29 @@ async fn supervise_identity(app: &AppHandle, enrollment: &Enrollment, data_dir: 
             let opened = tokio::task::spawn_blocking(move || {
                 std::fs::create_dir_all(&device_dir).map_err(|_| "Could not create device storage".to_string())?;
                 Jobs::open(&device_dir)
-            })
-            .await;
+            }).await;
             if let Ok(Ok(jobs)) = opened {
                 runtime = Some(Dispatch::new(jobs));
             } else {
-                enrollment.set_with_error(app, Phase::Error, Some(identity), false, Some("enroll-vault-unavailable".into()));
-                tokio::select! {
-                    _ = enrollment.changed.notified() => {
-                        if enrollment.phase() == Phase::Unenrolled { return; }
-                    }
-                    _ = time::sleep(backoff(attempts)) => {}
-                }
+                if !set_status(Phase::Error, Some("enroll-vault-unavailable".into())) { return; }
+                time::sleep(backoff(attempts)).await;
                 attempts = (attempts + 1).min(8);
                 continue;
             }
         }
         if let Some(dispatch) = runtime.as_mut() {
             let started = Instant::now();
-            let _ = connect(app, enrollment, identity, dispatch).await;
-            pet_link::detach(app);
+            let _ = connect(app, enrollment, generation, identity, dispatch).await;
+            if enrollment.with_generation(generation, || {
+                pet_link::detach(app);
+                enrollment.set(app, Phase::Approved, Some(identity), false);
+            }).is_none() { return; }
+            show_indicator(app, generation, NotificationIndicator::Quiet);
             for turn in dispatch.live.values() { turn.disconnected(); }
-            show_indicator(app, NotificationIndicator::Quiet);
-            if enrollment.phase() == Phase::Unenrolled {
-                return;
-            }
-            enrollment.set(app, Phase::Approved, Some(identity), false);
             if started.elapsed() >= HEARTBEAT_DEADLINE {
                 attempts = 0;
             }
-            tokio::select! {
-                _ = enrollment.changed.notified() => {
-                    if enrollment.phase() == Phase::Unenrolled { return; }
-                }
-                _ = dispatch.discard_disconnected_output(backoff(attempts)) => {}
-            }
+            dispatch.discard_disconnected_output(backoff(attempts)).await;
             attempts = (attempts + 1).min(8);
         }
     }
@@ -265,7 +247,16 @@ impl Dispatch {
     }
 }
 
-fn show_indicator(app: &AppHandle, indicator: NotificationIndicator) {
+pub(crate) fn show_indicator(app: &AppHandle, generation: &EnrollmentGeneration, indicator: NotificationIndicator) {
+    let generation = generation.clone();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let enrollment = handle.state::<Enrollment>();
+        enrollment.with_generation(&generation, || apply_indicator(&handle, indicator));
+    });
+}
+
+fn apply_indicator(app: &AppHandle, indicator: NotificationIndicator) {
     let Some(tray) = app.tray_by_id("shiloh-desktop") else { return };
     let Some(icon) = app.default_window_icon() else { return };
     let color = match indicator {
@@ -322,6 +313,7 @@ fn negotiated(offered: &[Capability], welcome: Vec<Capability>) -> Result<HashMa
 async fn connect(
     app: &AppHandle,
     enrollment: &Enrollment,
+    generation: &EnrollmentGeneration,
     identity: &Identity,
     dispatch: &mut Dispatch,
 ) -> Result<(), ()> {
@@ -347,6 +339,7 @@ async fn connect(
     }
     offered.push(Capability {id:"notification.state.v1".into(),risk_tier:RiskTier::L0Read});
     offered.push(Capability {id:pet_link::CAPABILITY.into(),risk_tier:RiskTier::L2ConfirmRequired});
+    offered.push(Capability {id:pet_link::REPLY_CAPABILITY.into(),risk_tier:RiskTier::L0Read});
     if !offered.iter().any(|capability| capability.id == "task.receipt") {
         offered.push(Capability { id: "task.receipt".into(), risk_tier: RiskTier::L0Read });
     }
@@ -364,8 +357,10 @@ async fn connect(
         return Err(());
     };
     let negotiated = negotiated(&offered, capabilities)?;
-    enrollment.set(app, Phase::Approved, Some(identity), true);
-    exchange(&mut socket, dispatch, &negotiated, app, enrollment, identity).await
+    enrollment.with_generation(generation, || {
+        enrollment.set(app, Phase::Approved, Some(identity), true);
+    }).ok_or(())?;
+    exchange(&mut socket, dispatch, &negotiated, app, enrollment, generation, identity).await
 }
 
 async fn send(socket: &mut Socket, frame: &Frame) -> Result<(), ()> {
@@ -394,6 +389,7 @@ async fn exchange(
     negotiated: &HashMap<String, RiskTier>,
     app: &AppHandle,
     enrollment: &Enrollment,
+    generation: &EnrollmentGeneration,
     identity: &Identity,
 ) -> Result<(), ()> {
     let mut heartbeat = time::interval(HEARTBEAT);
@@ -407,7 +403,9 @@ async fn exchange(
     let mut notification_revision = None;
     let pet_enabled = negotiated.get(pet_link::CAPABILITY) == Some(&RiskTier::L2ConfirmRequired);
     let (_idle_sender, mut pet_requests) = mpsc::channel(1);
-    if pet_enabled { pet_requests = pet_link::attach(app); }
+    if pet_enabled {
+        pet_requests = enrollment.with_generation(generation, || pet_link::attach(app)).ok_or(())?;
+    }
     let mut pet_replies = HashMap::<String, tokio::sync::oneshot::Sender<pet_link::PetReply>>::new();
 
     loop {
@@ -431,19 +429,21 @@ async fn exchange(
                             }
                             ref frame @ Frame::Job { ref capability, expires_at, .. }
                                 if receipts_enabled && expires_at > now_ms() && negotiated.contains_key(cap_name(capability)) => {
-                                dispatch.submit(frame.clone())?;
+                                enrollment.with_generation(generation, || dispatch.submit(frame.clone())).ok_or(())??;
                             }
                             ref frame @ Frame::Cancel { ref job_capability, ref job_risk_tier, expires_at, .. }
                                 if expires_at > now_ms()
                                     && negotiated.get("cli.cancel") == Some(&RiskTier::L2ConfirmRequired)
                                     && negotiated.get(cap_name(job_capability)) == Some(job_risk_tier) => {
-                                dispatch.submit(frame.clone())?;
+                                enrollment.with_generation(generation, || dispatch.submit(frame.clone())).ok_or(())??;
                             }
                             Frame::Job { .. } | Frame::Cancel { .. } => {}
                             ref frame @ Frame::CliTurnOffer {expires_at,ref child_id,..}
                                 if receipts_enabled && expires_at > now_ms() && negotiated.contains_key("cli.turn.v1")
                                     && (child_id.is_none() || negotiated.get("cli.subtask.v1") == Some(&RiskTier::L2ConfirmRequired)) => {
-                                dispatch.offer(frame.clone(),enrollment.client.clone(),(*identity).clone())?;
+                                enrollment.with_generation(generation, || {
+                                    dispatch.offer(frame.clone(), enrollment.client.clone(), (*identity).clone())
+                                }).ok_or(())??;
                             }
                             Frame::CliInterrupt {execution_id,lease_generation} if negotiated.contains_key("cli.interrupt.v1") => {
                                 if let Some(turn) = dispatch.turn(&execution_id,lease_generation) { turn.stop.notify_one(); }
@@ -462,19 +462,21 @@ async fn exchange(
                                 }
                             }
                             Frame::WorkspaceOpenIde {workspace_id,profile_id} if negotiated.contains_key("workspace.open_ide.v1") => {
-                                dispatch.open_ide(workspace_id,profile_id);
+                                enrollment.with_generation(generation, || dispatch.open_ide(workspace_id, profile_id)).ok_or(())?;
                             }
                             Frame::PetState {revision,state,reason,run_id,step_id,challenge,title,enabled} if pet_enabled => {
-                                pet_link::update(app, enabled == Some(true), pet_link::PetSignal { revision,state,reason,run_id,step_id,challenge,title });
+                                enrollment.with_generation(generation, || {
+                                    pet_link::update(app, enabled == Some(true), pet_link::PetSignal { revision,state,reason,run_id,step_id,challenge,title });
+                                }).ok_or(())?;
                             }
-                            Frame::PetReply {request_id,ok,message,run_id} if pet_enabled => {
+                            Frame::PetReply {request_id,ok,message,run_id,error_code,truncated} if pet_enabled => {
                                 if let Some(reply) = pet_replies.remove(&request_id) {
-                                    let _ = reply.send(pet_link::PetReply { ok,message,run_id });
+                                    let _ = reply.send(pet_link::PetReply { ok,message,run_id,error_code,truncated });
                                 }
                             }
                             Frame::NotificationState {indicator,revision} if negotiated.contains_key("notification.state.v1") => {
                                 if advance_notification_revision(&mut notification_revision,revision) {
-                                    show_indicator(app,indicator);
+                                    show_indicator(app, generation, indicator);
                                 }
                             }
                             _ => return Err(()),
@@ -511,11 +513,6 @@ async fn exchange(
                     _ => {}
                 }
             }
-            _ = enrollment.changed.notified() => {
-                if enrollment.phase() == Phase::Unenrolled {
-                    return Err(());
-                }
-            }
         }
     }
 }
@@ -545,10 +542,6 @@ async fn transfer_receipt(
     let key = (execution_id.clone(), *lease_generation);
     let interrupted = interrupt_enabled && *status == crate::protocol::ReceiptStatus::Failed &&
         evidence_sha256 == &crate::collection::digest(b"interrupted");
-    if interrupted {
-        send(socket,&Frame::CliInterruptAck {execution_id:execution_id.clone(),lease_generation:*lease_generation}).await?;
-    }
-
     if awaiting_ack.contains(&key) {
         return send(socket, receipt).await;
     }
@@ -562,7 +555,10 @@ async fn transfer_receipt(
     let generation = *lease_generation;
     let pending_stream = tokio::task::spawn_blocking(move || jobs.pending_stream(&stream_id, generation))
         .await.map_err(|_| ())?;
-    let Ok(pending_stream) = pending_stream else { return Ok(()) };
+    let Ok((expiry, pending_stream)) = pending_stream else { return Ok(()) };
+    if interrupted && expiry > now_ms() {
+        send(socket,&Frame::CliInterruptAck {execution_id:execution_id.clone(),lease_generation:*lease_generation}).await?;
+    }
     if !pending_stream.is_empty() {
         if *streams_sent >= MAX_STREAMS_PER_CONNECTION {
             dispatch.retry_cursor = index;
@@ -573,6 +569,7 @@ async fn transfer_receipt(
 
     time::timeout(RECEIPT_TRANSFER_TIMEOUT, async {
         for fragment in &pending_stream {
+            if expiry <= now_ms() { return Err(()); }
             match fragment {
                 Frame::Stream { execution_id, lease_generation, .. }
                     if execution_id == &key.0 && *lease_generation == key.1 => {
@@ -581,6 +578,7 @@ async fn transfer_receipt(
                 _ => return Err(()),
             }
         }
+        if !pending_stream.is_empty() && expiry <= now_ms() { return Err(()); }
         send(socket, receipt).await
     }).await.map_err(|_| ())??;
     awaiting_ack.insert(key);

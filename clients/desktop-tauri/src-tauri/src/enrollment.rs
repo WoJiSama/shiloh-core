@@ -11,7 +11,8 @@ use reqwest::Client;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -19,6 +20,8 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 const KEYRING_SERVICE: &str = "app.shiloh.desktop";
 const KEYRING_ACCOUNT: &str = "device-v2";
 const MAX_VAULT_BYTES: usize = 16 * 1024;
+#[cfg(any(target_os = "macos", test))]
+const UNPAIRED_VAULT: &str = "{\"unpaired\":true}";
 pub const MAX_BUNDLE_BYTES: usize = 4096;
 
 static VAULT_ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -28,6 +31,7 @@ pub fn init_storage(root: PathBuf) {
 }
 
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn vault_dir() -> Option<PathBuf> {
     VAULT_ROOT.get().map(|root| root.join("vault"))
 }
@@ -89,7 +93,7 @@ pub(crate) fn write_private_vault(path: &Path, raw: &str) -> Result<(), String> 
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub(crate) fn remove_private_vault(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -111,6 +115,10 @@ pub struct DesktopState {
     verification_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_storage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hub_protocol: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -211,11 +219,30 @@ struct ClaimRequest<'a> {
     name: &'static str,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct EnrollmentGeneration {
+    number: u64,
+    pub(crate) cancelled: CancellationToken,
+}
+
+impl EnrollmentGeneration {
+    fn advance(&mut self) {
+        let number = self.number.checked_add(1).expect("enrollment generation exhausted");
+        self.cancelled.cancel();
+        *self = Self { number, cancelled: CancellationToken::new() };
+    }
+
+    fn matches(&self, previous: &Self) -> bool {
+        self.number == previous.number && !previous.cancelled.is_cancelled()
+    }
+}
+
 pub struct Enrollment {
     pub client: Client,
-    pub changed: Notify,
+    generation: Mutex<EnrollmentGeneration>,
     pub gate: AsyncMutex<()>,
     status: Mutex<DesktopState>,
+    pub pending_link: Mutex<Option<Zeroizing<String>>>,
 }
 
 impl Enrollment {
@@ -229,7 +256,7 @@ impl Enrollment {
             .map_err(|_| "Could not initialize Hub networking")?;
         Ok(Self {
             client,
-            changed: Notify::new(),
+            generation: Mutex::new(EnrollmentGeneration::default()),
             gate: AsyncMutex::new(()),
             status: Mutex::new(DesktopState {
                 connected: false,
@@ -238,8 +265,37 @@ impl Enrollment {
                 enrollment_epoch: None,
                 verification_code: None,
                 last_error: None,
+                credential_storage: None,
+                hub_protocol: None,
             }),
+            pending_link: Mutex::new(None),
         })
+    }
+
+    fn generation_guard(&self) -> MutexGuard<'_, EnrollmentGeneration> {
+        self.generation.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) fn generation(&self) -> EnrollmentGeneration {
+        self.generation_guard().clone()
+    }
+
+    pub(crate) fn with_generation<T>(&self, generation: &EnrollmentGeneration, update: impl FnOnce() -> T) -> Option<T> {
+        let current = self.generation_guard();
+        if !current.matches(generation) { return None; }
+        Some(update())
+    }
+
+    // The vault gate keeps credential writes serialized with this transition.
+    fn begin_transition(&self, app: &AppHandle, phase: Phase) {
+        let generation = {
+            let mut current = self.generation_guard();
+            current.advance();
+            self.set(app, phase, None, false);
+            crate::pet_link::detach(app);
+            current.clone()
+        };
+        crate::transport::show_indicator(app, &generation, crate::protocol::NotificationIndicator::Quiet);
     }
 
     fn status(&self) -> MutexGuard<'_, DesktopState> {
@@ -295,6 +351,8 @@ impl Enrollment {
                 .filter(|_| phase == Phase::Pending)
                 .and_then(|entry| entry.verification_code.clone()),
             last_error,
+            credential_storage: identity.map(|_| credential_storage()),
+            hub_protocol: identity.map(hub_protocol),
         };
         *self.status() = state.clone();
         let _ = app.emit("desktop-state", state);
@@ -309,6 +367,8 @@ impl Enrollment {
                 enrollment_epoch: identity.epoch(),
                 verification_code: None,
                 last_error: Some("enroll-reconnecting".into()),
+                credential_storage: Some(credential_storage()),
+                hub_protocol: Some(hub_protocol(identity)),
             },
             Ok(_) => DesktopState {
                 connected: false,
@@ -317,6 +377,8 @@ impl Enrollment {
                 enrollment_epoch: None,
                 verification_code: None,
                 last_error: None,
+                credential_storage: None,
+                hub_protocol: None,
             },
             Err(error) => DesktopState {
                 connected: false,
@@ -325,10 +387,24 @@ impl Enrollment {
                 enrollment_epoch: None,
                 verification_code: None,
                 last_error: Some(error.to_owned()),
+                credential_storage: None,
+                hub_protocol: None,
             },
         };
         *self.status() = next;
     }
+}
+
+fn credential_storage() -> &'static str {
+    #[cfg(target_os = "macos")]
+    if macos_vault_path().is_some_and(|path| path.is_file()) {
+        return "privateFile";
+    }
+    "systemKeyring"
+}
+
+fn hub_protocol(identity: &Identity) -> &'static str {
+    if Url::parse(&identity.hub).is_ok_and(|url| url.scheme() == "http") { "http" } else { "https" }
 }
 
 fn keyring() -> Result<Entry, String> {
@@ -355,21 +431,20 @@ enum LegacyReadError {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn load_from_vault_or_legacy<R, D>(
+fn load_from_vault_or_legacy<R>(
     vault_path: Option<&Path>,
     read_legacy: R,
-    delete_legacy: D,
 ) -> Result<Option<Identity>, String>
 where
     R: FnOnce() -> Result<Zeroizing<String>, LegacyReadError>,
-    D: FnOnce(),
 {
     if let Some(path) = vault_path {
         if let Some(raw) = read_private_vault(path)? {
+            if raw.as_str() == UNPAIRED_VAULT { return Ok(None); }
             return parse_stored_identity(raw.as_str()).map(Some);
         }
     }
-    // One-time migration from legacy macOS Keychain.
+    // Copy the legacy macOS Keychain entry. Keep it as a backup for recovery.
     // Ad-hoc signed macOS upgrades change CDHash and may be denied by Keychain ACLs;
     // distinguish truly absent (NoEntry) from denied/locked so the UI never silently
     // pretends a paired device was never enrolled.
@@ -380,9 +455,7 @@ where
     };
     let identity = parse_stored_identity(raw.as_str())?;
     if let Some(path) = vault_path {
-        if write_private_vault(path, raw.as_str()).is_ok() {
-            delete_legacy();
-        }
+        let _ = write_private_vault(path, raw.as_str());
     }
     Ok(Some(identity))
 }
@@ -407,11 +480,6 @@ pub fn load() -> Result<Option<Identity>, String> {
                 },
                 None => Err(LegacyReadError::LockedOrDenied),
             },
-            || {
-                if let Some(entry) = entry.as_ref() {
-                    let _ = entry.delete_credential();
-                }
-            },
         );
     }
 
@@ -434,9 +502,6 @@ fn store(identity: &Identity) -> Result<(), String> {
     {
         if let Some(path) = macos_vault_path() {
             write_private_vault(&path, raw.as_str())?;
-            if let Ok(entry) = keyring() {
-                let _ = entry.delete_credential();
-            }
             return Ok(());
         }
     }
@@ -449,15 +514,11 @@ pub fn delete_stored() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         if let Some(path) = macos_vault_path() {
-            remove_private_vault(&path)?;
+            // Suppress the retained Keychain backup after an explicit unpair.
+            return write_private_vault(&path, UNPAIRED_VAULT);
         }
-        if let Ok(entry) = keyring() {
-            let _ = entry.delete_credential();
-        }
-        return Ok(());
     }
 
-    #[cfg(not(target_os = "macos"))]
     match keyring()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err("enroll-vault-unavailable".into()),
@@ -470,12 +531,12 @@ pub async fn unpair(app: &AppHandle) -> Result<(), String> {
     tokio::task::spawn_blocking(delete_stored)
         .await
         .map_err(|_| "enroll-vault-unavailable")??;
-    enrollment.set(app, Phase::Unenrolled, None, false);
+    if let Ok(mut pending) = enrollment.pending_link.lock() { *pending = None; }
+    enrollment.begin_transition(app, Phase::Unenrolled);
     crate::companion::clear_drop(app);
     crate::screen::clear_preview(app);
     app.state::<crate::clipboard_sync::SyncState>().reset().await;
     crate::clipboard::rebaseline(app.clone()).await;
-    enrollment.changed.notify_one();
     Ok(())
 }
 
@@ -535,14 +596,20 @@ fn parse_invite(bundle: &str, now: u64, allow_http: bool) -> Result<(Invitation,
         return Err("enroll-invite-size".into());
     }
     let invitation: Invitation = serde_json::from_str(bundle).map_err(|_| "enroll-invite-format")?;
-    let origin = hub_origin_with_policy(&invitation.hub, allow_http)?;
     if invitation.version != 2 || invitation.invitation_id.is_nil() || !is_token(&invitation.secret.0) {
         return Err("enroll-invite-format".into());
     }
     if invitation.expires_at <= now || invitation.expires_at > 9_007_199_254_740_991 {
         return Err("enroll-invite-expired".into());
     }
+    let origin = hub_origin_with_policy(&invitation.hub, allow_http)?;
     Ok((invitation, origin))
+}
+
+pub fn requires_http_opt_in(bundle: &str) -> bool {
+    parse_invite(bundle, crate::now_ms(), true).is_ok_and(|(_, origin)| {
+        origin.scheme() == "http" && hub_origin_with_policy(origin.as_str(), false).is_err()
+    })
 }
 
 pub fn decode_link(raw: &str) -> Result<Zeroizing<String>, String> {
@@ -613,13 +680,21 @@ pub async fn check_status(client: &Client, identity: &Identity) -> Result<Phase,
     }
 }
 
-pub async fn enroll_bundle(app: &AppHandle, bundle: &str) -> Result<(), String> {
-    enroll_bundle_with_options(app, bundle, allow_insecure_http_env()).await
-}
-
 pub async fn enroll_bundle_with_options(app: &AppHandle, bundle: &str, allow_http: bool) -> Result<(), String> {
     let enrollment = app.state::<Enrollment>();
-    let _guard = enrollment.gate.lock().await;
+    let generation = enrollment.generation();
+    let guard = enrollment.gate.lock().await;
+    if generation.cancelled.is_cancelled() { return Err("enroll-cancelled".into()); }
+    enroll_bundle_locked(app, bundle, allow_http, &guard).await
+}
+
+pub(crate) async fn enroll_bundle_locked(
+    app: &AppHandle,
+    bundle: &str,
+    allow_http: bool,
+    _guard: &tokio::sync::MutexGuard<'_, ()>,
+) -> Result<(), String> {
+    let enrollment = app.state::<Enrollment>();
     let (invitation, origin) = parse_invite(bundle, crate::now_ms(), allow_http)?;
     let prior = match tokio::task::spawn_blocking(load)
         .await
@@ -637,7 +712,7 @@ pub async fn enroll_bundle_with_options(app: &AppHandle, bundle: &str, allow_htt
         return Err("enroll-already-paired".into());
     }
 
-    enrollment.set(app, Phase::Enrolling, None, false);
+    enrollment.begin_transition(app, Phase::Enrolling);
     crate::companion::clear_drop(app);
     crate::screen::clear_preview(app);
     app.state::<crate::clipboard_sync::SyncState>().reset().await;
@@ -649,8 +724,8 @@ pub async fn enroll_bundle_with_options(app: &AppHandle, bundle: &str, allow_htt
             return Err(error);
         }
     };
+    if let Ok(mut pending) = enrollment.pending_link.lock() { *pending = None; }
     enrollment.set(app, Phase::Pending, Some(&identity), false);
-    enrollment.changed.notify_one();
     Ok(())
 }
 
@@ -694,7 +769,7 @@ async fn claim(
             secret: &invitation.secret.0,
             token_sha256: &digest,
             platform: std::env::consts::OS,
-            name: "Shiloh Desktop",
+            name: "Hespera",
         })
         .send()
         .await
@@ -724,6 +799,23 @@ async fn save(identity: Identity) -> Result<Identity, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_new_generation_cancels_old_work_and_rejects_delayed_updates() {
+        let enrollment = Enrollment::new().unwrap();
+        let previous = enrollment.generation();
+        let mut current = enrollment.generation_guard();
+        current.advance();
+        let pairing = current.clone();
+        current.advance();
+        drop(current);
+        previous.cancelled.cancelled().await;
+        pairing.cancelled.cancelled().await;
+        assert_eq!(enrollment.with_generation(&previous, || panic!("stale welcome")), None::<()>);
+        assert_eq!(enrollment.with_generation(&pairing, || panic!("stale status")), None::<()>);
+        let active = enrollment.generation();
+        assert_eq!(enrollment.with_generation(&active, || true), Some(true));
+    }
 
     #[test]
     fn protects_transport_origin() {
@@ -759,6 +851,25 @@ mod tests {
         });
         assert!(parse_invite(&bundle.to_string(), 999, false).is_ok());
         assert_eq!(parse_invite(&bundle.to_string(), 1000, false).err().as_deref(), Some("enroll-invite-expired"));
+    }
+
+    #[test]
+    fn valid_remote_http_links_can_be_retried_with_local_permission() {
+        let now = crate::now_ms();
+        let bundle = serde_json::json!({
+            "version": 2,
+            "hub": "http://hub.example:8787",
+            "invitationId": Uuid::new_v4(),
+            "secret": URL_SAFE_NO_PAD.encode([7; 32]),
+            "expiresAt": now + 60_000,
+        }).to_string();
+        let link = format!("shiloh://enroll?bundle={}", URL_SAFE_NO_PAD.encode(&bundle));
+        let decoded = decode_link(&link).unwrap();
+        assert_eq!(parse_invite(decoded.as_str(), now, false).err().as_deref(), Some("enroll-https-required"));
+        assert!(requires_http_opt_in(decoded.as_str()));
+        assert!(parse_invite(decoded.as_str(), now, true).is_ok());
+        assert!(!requires_http_opt_in(&bundle.replace("http://", "https://")));
+        assert!(!requires_http_opt_in(&bundle.replace("hub.example", "localhost")));
     }
 
     #[test]
@@ -877,7 +988,6 @@ mod tests {
         assert!(load_from_vault_or_legacy(
             Some(&file),
             || Err(LegacyReadError::NoEntry),
-            || panic!("must not delete when absent"),
         )
         .unwrap()
         .is_none());
@@ -887,31 +997,26 @@ mod tests {
             load_from_vault_or_legacy(
                 Some(&file),
                 || Err(LegacyReadError::LockedOrDenied),
-                || panic!("must not delete locked legacy entry"),
             )
             .err()
             .as_deref(),
             Some("enroll-vault-legacy-locked")
         );
 
-        // Missing vault + readable legacy entry -> migrates to file and deletes legacy once
-        let mut deleted = false;
+        // Missing vault + readable legacy entry copies the identity to the private file.
         let migrated = load_from_vault_or_legacy(
             Some(&file),
             || Ok(Zeroizing::new(encoded.clone())),
-            || { deleted = true; },
         )
         .unwrap()
         .unwrap();
         assert_eq!(migrated.device_id, identity.device_id);
-        assert!(deleted);
         assert!(file.is_file());
 
         // Existing vault file wins without touching legacy Keychain
         let from_file = load_from_vault_or_legacy(
             Some(&file),
             || panic!("must not touch legacy keychain when vault file exists"),
-            || panic!("must not delete legacy keychain when vault file exists"),
         )
         .unwrap()
         .unwrap();
@@ -923,13 +1028,16 @@ mod tests {
             load_from_vault_or_legacy(
                 Some(&file),
                 || panic!("must not fall back when vault file exists"),
-                || panic!("must not delete"),
             )
             .err()
             .as_deref(),
             Some("enroll-identity-invalid")
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{corrupt");
+
+        write_private_vault(&file, UNPAIRED_VAULT).unwrap();
+        assert!(load_from_vault_or_legacy(Some(&file), || panic!("must not restore an unpaired device"))
+            .unwrap().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

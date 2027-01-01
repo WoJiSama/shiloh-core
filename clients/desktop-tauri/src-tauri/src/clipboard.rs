@@ -122,7 +122,7 @@ impl LocalClipboard {
                 && source_process().is_none_or(|pid| pid == std::process::id())
         }).map(|origin| origin.id.clone());
         let source_app = if origin_id.is_some() {
-            "Shiloh Desktop".to_owned()
+            "Hespera".to_owned()
         } else {
             self.source_app.clone().unwrap_or_else(|| "Unknown".to_owned())
         };

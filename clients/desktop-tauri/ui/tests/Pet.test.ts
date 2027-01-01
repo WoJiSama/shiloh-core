@@ -59,6 +59,42 @@ it('requires destination selection and explicit confirmation before sending a dr
   view.unmount()
 })
 
+it('stops waiting for a draft and retries the same request with its attached file', async () => {
+  const ids: string[] = []
+  let rejectDraft!: (reason: string) => void
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === 'pet_status') return { enabled: true }
+    if (command === 'direct_state') return { peers: [] }
+    if (command === 'pet_action') {
+      const action = args?.command as { action: string; requestId: string; dropId: string }
+      expect(action).toMatchObject({ action: 'draft', dropId: 'drop-2' })
+      ids.push(action.requestId)
+      if (ids.length === 1) return new Promise((_resolve, reject) => { rejectDraft = reject })
+      return { ok: false, message: 'provider detail to withhold', errorCode: 'budget_exhausted' }
+    }
+    if (command === 'pet_cancel_action') rejectDraft('pet-cancelled')
+    return undefined
+  })
+  const view = mount(Pet)
+  await flushPromises()
+  events.get('companion-drop')?.({ Ok: { id: 'drop-2', name: 'draft.md', bytes: 1024 } })
+  await flushPromises()
+  await view.get('select').setValue('draft')
+  await view.get('input[type=checkbox]').setValue(true)
+  await view.get('.companion-primary').trigger('click')
+  expect(view.find('[data-testid="pet-request-progress"]').exists()).toBe(true)
+  await view.get('[data-testid="pet-cancel-wait"]').trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith('pet_cancel_action', { requestId: ids[0] })
+  expect(view.text()).toContain('draft.md')
+  await view.get('.companion-primary').trigger('click')
+  await flushPromises()
+  expect(ids).toEqual([ids[0], ids[0]])
+  expect(view.text()).toMatch(/每日模型调用额度已用完|daily model budget is exhausted/u)
+  expect(view.text()).not.toContain('provider detail to withhold')
+  view.unmount()
+})
+
 it('persists imported visual skins and clears them on reset', async () => {
   const pngBytes = Uint8Array.from(Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aU2sAAAAASUVORK5CYII=',

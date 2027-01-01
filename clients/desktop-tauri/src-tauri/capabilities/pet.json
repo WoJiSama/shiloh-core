@@ -12,6 +12,7 @@
     "allow-install-update",
     "allow-pet-status",
     "allow-pet-action",
+    "allow-pet-cancel-action",
     "allow-pet-surface",
     "allow-pet-dock",
     "allow-pet-prefs",

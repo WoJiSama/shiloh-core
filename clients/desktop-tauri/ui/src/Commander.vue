@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import { invoke, listen, type DesktopState, type DirectState } from './bridge'
 import {
-  parseProgressSummary, parseWorkflowList, petAction, readSelectedSkinAccent, useCompanionText,
+  parseProgressSummary, parseWorkflowList, petAction, petErrorText, petReplyText, readSelectedSkinAccent, useCompanionText, usePetRequest,
   type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus,
   type ProgressSummary, type WorkflowOption,
 } from './companion'
@@ -36,7 +36,8 @@ const message = ref('')
 const reply = ref('')
 const progressSummary = ref<ProgressSummary | null>(null)
 const busy = ref(false)
-const chatBusy = ref(false)
+const chatRequest = usePetRequest()
+const { pending: chatBusy, elapsed: chatElapsed } = chatRequest
 const photo = ref<{ id: string; url: string }>()
 const confirmed = ref(false)
 const history = ref<ChatEntry[]>([])
@@ -71,12 +72,12 @@ async function callRaw(command: PetCommand): Promise<PetReply | undefined> {
   busy.value = true
   reply.value = ''
   try {
-    const result = await petAction(command)
+    const result = await (command.action === 'chat' || command.action === 'draft' ? chatRequest.run(command) : petAction(command))
     if (closed || version !== pairingVersion) return undefined
-    if (!result.ok) reply.value = l.value.failed
+    if (!result.ok) reply.value = petErrorText(result.errorCode, l.value)
     return result
-  } catch {
-    if (!closed && version === pairingVersion) reply.value = l.value.failed
+  } catch (error) {
+    if (!closed && version === pairingVersion) reply.value = petErrorText(error, l.value)
     return undefined
   } finally {
     busy.value = false
@@ -95,7 +96,7 @@ async function call(command: PetCommand): Promise<boolean> {
         return true
       }
     }
-    reply.value = result.message
+    reply.value = petReplyText(result, l.value)
   }
   return result.ok
 }
@@ -112,10 +113,10 @@ async function loadWorkflows(showNotice = false) {
       workflowsLoaded.value = true
       if (showNotice) reply.value = workflows.value.length ? '' : l.value.noWorkflows
     } else if (showNotice) {
-      reply.value = l.value.failed
+      reply.value = petErrorText(result.errorCode, l.value)
     }
-  } catch {
-    if (!closed && version === pairingVersion && showNotice) reply.value = l.value.failed
+  } catch (error) {
+    if (!closed && version === pairingVersion && showNotice) reply.value = petErrorText(error, l.value)
   } finally {
     loadingWorkflows.value = false
   }
@@ -139,7 +140,7 @@ async function scrollFeed() {
 }
 
 async function sendChat() {
-  if (photo.value && !confirmed.value) return
+  if (busy.value || !state.value.enabled || (photo.value && !confirmed.value)) return
   const text = message.value.trim()
   if (!text && !photo.value) return
   const version = pairingVersion
@@ -150,13 +151,7 @@ async function sendChat() {
     ...(text ? { message: text } : {}),
     ...(screenshotId ? { screenshotId } : {}),
   }
-  chatBusy.value = true
-  let result: PetReply | undefined
-  try {
-    result = await callRaw(command)
-  } finally {
-    chatBusy.value = false
-  }
+  const result = await callRaw(command)
   if (closed || version !== pairingVersion) return
   if (result?.ok) {
     if (photo.value) clearPhoto()
@@ -171,7 +166,7 @@ async function sendChat() {
       history.value.push({
         id: `msg-${nextChatId++}`,
         role: 'assistant',
-        text: result.message,
+        text: petReplyText(result, l.value),
         time: Date.now(),
       })
     }
@@ -220,7 +215,7 @@ function formatTime(time: number) {
   return new Date(time).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
 }
 
-function close() { void invoke('hide_window').catch(() => {}) }
+function close() { chatRequest.stop(); void invoke('hide_window').catch(() => {}) }
 function settings() { void invoke('open_companion_window', { target: 'settings' }).catch(() => {}) }
 
 onMounted(async () => {
@@ -229,6 +224,7 @@ onMounted(async () => {
     listen<DesktopState>('desktop-state', value => {
       if (closed || (value.phase !== 'enrolling' && value.phase !== 'unenrolled')) return
       pairingVersion += 1
+      chatRequest.reset()
       activityVersion += 1
       state.value = { enabled: false }
       peers.value = []
@@ -259,6 +255,7 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   closed = true
+  chatRequest.reset()
   window.removeEventListener('storage', onStorage)
   subscriptions.forEach(stop => stop())
 })
@@ -309,9 +306,11 @@ onUnmounted(() => {
             <p class="companion-wrap">{{ entry.text }}</p>
           </article>
         </div>
-        <div v-if="chatBusy" class="commander-thinking" data-testid="chat-thinking" role="status" aria-live="polite">
+        <div v-if="chatBusy" class="commander-thinking" data-testid="chat-thinking">
           <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span>{{ l.thinking }}</span>
+          <span role="status">{{ l.thinking }}</span>
+          <span aria-live="off">{{ chatElapsed }} {{ l.elapsedUnit }}</span>
+          <button type="button" data-testid="chat-cancel-wait" @click="chatRequest.stop">{{ l.stopWaiting }}</button>
         </div>
         <form class="companion-form" @submit.prevent="sendChat">
           <label>{{ l.message }}
