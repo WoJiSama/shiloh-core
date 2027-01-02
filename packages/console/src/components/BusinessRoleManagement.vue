@@ -1,5 +1,6 @@
 ﻿<script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
+import { X } from 'lucide-vue-next'
 import { publicError } from '../domains/resource'
 import { confirmAction } from '../lib/confirmDialog'
 import {
@@ -97,77 +98,102 @@ function assignRoles() {
     <p v-else-if="loading && !directory" class="domain-muted" role="status">{{ t('common.loading') }}</p>
 
     <template v-if="directory">
-      <article class="sh-card domain-section">
-        <div class="domain-row domain-split">
-          <h2>{{ t('members.businessRoles') }}</h2>
-          <button class="domain-button" type="button" :disabled="busy || loading || !!loadError" @click="edit('new')">
-            {{ t('members.createRole') }}
-          </button>
-        </div>
-        <form v-if="editing" class="domain-stack" @submit.prevent="saveRole">
-          <fieldset class="domain-stack management-fields" :disabled="busy || loading">
-            <legend>{{ t(editing === 'new' ? 'members.createRole' : 'members.editRole') }}</legend>
-            <label class="domain-field">{{ t('members.roleName') }}
-              <input v-model="form.name" class="domain-input" required maxlength="100" />
-            </label>
-            <fieldset class="management-options">
-              <legend>{{ t('members.businessPermissions') }}</legend>
-              <label v-for="(label, permission) in taskPermissionLabels" :key="permission">
-                <input v-model="form.permissions" type="checkbox" :value="permission" :disabled="!canGrantTaskPermission(permission)" />
-                {{ t(label) }}
-              </label>
-            </fieldset>
-            <div class="domain-actions">
-              <button class="domain-button" type="submit" data-tone="brand">{{ t('common.save') }}</button>
-              <button class="domain-button" type="button" @click="editing = undefined">{{ t('common.cancel') }}</button>
-            </div>
-          </fieldset>
-        </form>
-        <ul class="management-list">
-          <li v-for="role in directory.roles" :key="role.roleId" class="management-row">
-            <div class="domain-stack">
-              <strong class="domain-wrap">{{ roleName(role) }}</strong>
-              <div class="domain-actions">
-                <span v-for="permission in role.permissions" :key="permission" class="domain-badge">
-                  {{ t(taskPermissionLabels[permission]) }}
-                </span>
-                <span v-if="!role.permissions.length" class="domain-muted">{{ t('members.noPermissions') }}</span>
-              </div>
-            </div>
-            <div v-if="!role.builtIn" class="domain-actions">
-              <button class="domain-button" type="button" :disabled="busy || loading || !canChange(role)" @click="edit(role)">
-                {{ t('members.editRole') }}
-              </button>
-              <button class="domain-button" type="button" :disabled="busy || loading || !canChange(role)" @click="deleteRole(role)">
-                {{ t('members.deleteRole') }}
-              </button>
-            </div>
-            <span v-else class="domain-muted">{{ t('members.builtin') }}</span>
-          </li>
-        </ul>
-      </article>
+      <div v-if="editing" class="wb-drawer-backdrop" @click.self="editing = undefined">
+        <aside class="wb-drawer" role="dialog" :aria-label="t(editing === 'new' ? 'members.createRole' : 'members.editRole')">
+          <header class="wb-drawer-header">
+            <h2>{{ t(editing === 'new' ? 'members.createRole' : 'members.editRole') }}</h2>
+            <button type="button" class="wb-ghost-btn" :aria-label="t('common.cancel')" @click="editing = undefined"><X :size="16" /></button>
+          </header>
+          <div class="wb-drawer-body">
+            <form class="domain-stack" @submit.prevent="saveRole">
+              <fieldset class="domain-stack management-fields" :disabled="busy || loading">
+                <label class="domain-field">{{ t('members.roleName') }}
+                  <input v-model="form.name" class="domain-input" required maxlength="100" />
+                </label>
+                <fieldset class="management-options">
+                  <legend>{{ t('members.businessPermissions') }}</legend>
+                  <label v-for="(label, permission) in taskPermissionLabels" :key="permission">
+                    <input v-model="form.permissions" type="checkbox" :value="permission" :disabled="!canGrantTaskPermission(permission)" />
+                    {{ t(label) }}
+                  </label>
+                </fieldset>
+                <div class="domain-actions">
+                  <button class="domain-button" type="submit" data-tone="brand">{{ t('common.save') }}</button>
+                  <button class="domain-button" type="button" @click="editing = undefined">{{ t('common.cancel') }}</button>
+                </div>
+              </fieldset>
+            </form>
+          </div>
+        </aside>
+      </div>
 
-      <article class="sh-card domain-section">
-        <h2>{{ t('members.assignRoles') }}</h2>
-        <form class="domain-stack" @submit.prevent="assignRoles">
-          <fieldset class="domain-stack management-fields" :disabled="busy || loading || !!loadError">
-            <label class="domain-field">{{ t('members.selectMember') }}
-              <select v-model="memberId" class="domain-input" @change="selectMember">
-                <option value="">{{ t('members.selectMember') }}</option>
-                <option v-for="user in directory.users" :key="user.userId" :value="user.userId">{{ user.username }}</option>
-              </select>
-            </label>
-            <fieldset v-if="member" class="management-options">
-              <legend>{{ t('members.businessRoles') }}</legend>
-              <label v-for="role in directory.roles" :key="role.roleId">
-                <input v-model="roleIds" type="checkbox" :value="role.roleId" :disabled="!canChange(role)" />
-                {{ roleName(role) }}
+      <div class="wb-bento">
+        <section class="domain-stack">
+          <div class="wb-section-head">
+            <h2 class="wb-section-title">{{ t('members.businessRoles') }}</h2>
+            <button class="domain-button" data-tone="brand" type="button" :disabled="busy || loading || !!loadError" @click="edit('new')">
+              {{ t('members.createRole') }}
+            </button>
+          </div>
+          <div class="wb-table-wrap">
+            <table class="wb-table">
+              <thead>
+                <tr>
+                  <th>{{ t('members.roleName') }}</th>
+                  <th>{{ t('members.businessPermissions') }}</th>
+                  <th class="col-actions">{{ t('members.editRole') }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="role in directory.roles" :key="role.roleId">
+                  <td><strong class="domain-wrap">{{ roleName(role) }}</strong></td>
+                  <td>
+                    <div class="domain-actions">
+                      <span v-for="permission in role.permissions" :key="permission" class="domain-badge">
+                        {{ t(taskPermissionLabels[permission]) }}
+                      </span>
+                      <span v-if="!role.permissions.length" class="domain-muted">{{ t('members.noPermissions') }}</span>
+                    </div>
+                  </td>
+                  <td class="col-actions">
+                    <template v-if="!role.builtIn">
+                      <button class="wb-ghost-btn" data-tone="brand" type="button" :disabled="busy || loading || !canChange(role)" @click="edit(role)">
+                        {{ t('members.editRole') }}
+                      </button>
+                      <button class="wb-ghost-btn" data-tone="err" type="button" :disabled="busy || loading || !canChange(role)" @click="deleteRole(role)">
+                        {{ t('members.deleteRole') }}
+                      </button>
+                    </template>
+                    <span v-else class="domain-muted">{{ t('members.builtin') }}</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <article class="sh-card domain-section">
+          <h2>{{ t('members.assignRoles') }}</h2>
+          <form class="domain-stack" @submit.prevent="assignRoles">
+            <fieldset class="domain-stack management-fields" :disabled="busy || loading || !!loadError">
+              <label class="domain-field">{{ t('members.selectMember') }}
+                <select v-model="memberId" class="domain-input" @change="selectMember">
+                  <option value="">{{ t('members.selectMember') }}</option>
+                  <option v-for="user in directory.users" :key="user.userId" :value="user.userId">{{ user.username }}</option>
+                </select>
               </label>
+              <fieldset v-if="member" class="management-options">
+                <legend>{{ t('members.businessRoles') }}</legend>
+                <label v-for="role in directory.roles" :key="role.roleId">
+                  <input v-model="roleIds" type="checkbox" :value="role.roleId" :disabled="!canChange(role)" />
+                  {{ roleName(role) }}
+                </label>
+              </fieldset>
+              <div><button class="domain-button" type="submit" data-tone="brand" :disabled="!member || !rolesChanged">{{ t('common.save') }}</button></div>
             </fieldset>
-            <div><button class="domain-button" type="submit" data-tone="brand" :disabled="!member || !rolesChanged">{{ t('common.save') }}</button></div>
-          </fieldset>
-        </form>
-      </article>
+          </form>
+        </article>
+      </div>
     </template>
   </div>
 </template>

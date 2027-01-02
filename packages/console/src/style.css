@@ -26,8 +26,8 @@
   --radius-sm: var(--sh-radius-sm);
   --radius-md: var(--sh-radius-md);
   --radius-lg: var(--sh-radius-lg);
-  --sidebar-w: 240px;
-  --topbar-h: 56px;
+  --sidebar-w: 214px;
+  --topbar-h: 46px;
   font-family: var(--sh-font);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -388,7 +388,7 @@ small {
   justify-content: space-between;
   align-items: center;
   gap: var(--sp-4);
-  padding: 0 var(--sp-8);
+  padding: 0 var(--sp-5);
 }
 .breadcrumbs {
   display: flex;
@@ -448,9 +448,9 @@ small {
   line-height: var(--sp-4);
 }
 .workspace-content {
-  max-width: 1440px;
+  max-width: 1520px;
   margin: 0 auto;
-  padding: var(--sp-8) var(--sp-8) calc(var(--sp-6) * 2);
+  padding: var(--sp-5) var(--sp-6) var(--sp-8);
   min-width: 0;
 }
 .workspace-page {

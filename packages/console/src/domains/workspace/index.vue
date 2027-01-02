@@ -338,43 +338,67 @@ async function changeRole(event: Event) {
         <button v-if="data && data.canCreateRoles !== false" type="button" class="domain-button" data-tone="brand" @click="newItem()"><Plus :size="15" />{{ t('shell.role') }}</button>
       </div>
     </header>
-    <p v-if="actionNotice" class="workspace-notice" role="status">{{ actionNotice }}</p>
+    <p v-if="actionNotice" class="domain-notice" role="status">{{ actionNotice }}</p>
     <p v-if="error || (actionError && !formDialogOpen)" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
-    <div class="domain-columns">
-      <aside class="sh-card domain-section">
-        <h2>{{ t('workspace.roles') }}</h2>
-        <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-        <p v-else-if="!data?.roles.length" class="domain-empty">{{ t('common.empty') }}</p>
-        <details v-for="role in data?.roles" :key="role.personaId" class="domain-details" open>
-          <summary>{{ role.name }}</summary>
-          <div class="domain-stack role-content">
-            <button v-for="session in data?.sessions.filter((item) => item.personaId === role.personaId)" :key="session.sessionId"
-              class="domain-list-item" type="button" :aria-pressed="selectedSessionId === session.sessionId" @click="selectSession(session.sessionId)">
-              <span class="domain-row domain-wrap"><MessageSquare :size="14" />{{ session.title }}</span>
-            </button>
-            <button class="domain-button" type="button" @click="newItem(role.personaId)"><Plus :size="14" />{{ t('shell.newSession') }}</button>
+    <div class="wb-split-pane workspace-split">
+      <aside class="wb-split-sidebar">
+        <div class="wb-split-sidebar-head">
+          <div class="domain-row domain-split">
+            <h2 class="wb-section-title">{{ t('workspace.roles') }}</h2>
+            <button v-if="data && data.canCreateRoles !== false" type="button" class="wb-ghost-btn" data-tone="brand" @click="newItem()"><Plus :size="13" />{{ t('shell.role') }}</button>
           </div>
-        </details>
+        </div>
+        <div class="wb-split-sidebar-list">
+          <p v-if="loading && !data" class="domain-muted workspace-side-note" role="status">{{ t('common.loading') }}</p>
+          <p v-else-if="!data?.roles.length" class="domain-empty">{{ t('common.empty') }}</p>
+          <details v-for="role in data?.roles" :key="role.personaId" class="workspace-role-group" open>
+            <summary class="workspace-role-summary">
+              <span>{{ role.name }}</span>
+              <span class="wb-tab-count">{{ data?.sessions.filter((item) => item.personaId === role.personaId).length ?? 0 }}</span>
+            </summary>
+            <div class="workspace-role-items">
+              <button
+                v-for="session in data?.sessions.filter((item) => item.personaId === role.personaId)"
+                :key="session.sessionId"
+                class="domain-list-item"
+                type="button"
+                :aria-pressed="selectedSessionId === session.sessionId"
+                @click="selectSession(session.sessionId)"
+              >
+                <span class="domain-row domain-truncate"><MessageSquare :size="13" /><span class="domain-truncate">{{ session.title }}</span></span>
+              </button>
+              <button class="wb-ghost-btn workspace-new-session" type="button" @click="newItem(role.personaId)"><Plus :size="13" />{{ t('shell.newSession') }}</button>
+            </div>
+          </details>
+        </div>
       </aside>
-      <article class="sh-card domain-section workspace-chat">
-        <p v-if="!selected" class="domain-empty">{{ t('shell.start') }}</p>
+
+      <article class="wb-split-main workspace-chat">
+        <div v-if="!selected" class="wb-split-main-body workspace-empty-pane">
+          <p class="domain-empty">{{ t('shell.start') }}</p>
+        </div>
         <template v-else>
-          <header class="domain-header">
-            <h2 class="domain-wrap">{{ selected.title }}</h2>
-            <label v-if="data?.canCreateRoles !== undefined" class="domain-field">{{ t('shell.role') }}
-              <select class="domain-input" :disabled="busy || sending" :value="selected.personaId" @change="changeRole">
-                <option v-for="role in data.roles" :key="role.personaId" :value="role.personaId">{{ role.name }}</option>
-              </select>
-            </label>
-            <label class="domain-field">{{ t('shell.focus') }}
-              <select class="domain-input" :disabled="busy || sending" :value="selected.focusDeviceId ?? ''" @change="focus">
-                <option value="">{{ t('shell.noFocus') }}</option>
-                <option v-for="device in data?.devices" :key="device.deviceId" :value="device.deviceId">{{ device.name || device.deviceId }}</option>
-              </select>
-            </label>
+          <header class="wb-split-main-head">
+            <h2 class="domain-truncate workspace-chat-title">{{ selected.title }}</h2>
+            <div class="domain-actions workspace-chat-controls">
+              <label v-if="data?.canCreateRoles !== undefined" class="workspace-inline-select">
+                <span class="domain-muted">{{ t('shell.role') }}</span>
+                <select class="domain-input" :disabled="busy || sending" :value="selected.personaId" @change="changeRole">
+                  <option v-for="role in data.roles" :key="role.personaId" :value="role.personaId">{{ role.name }}</option>
+                </select>
+              </label>
+              <label class="workspace-inline-select">
+                <span class="domain-muted">{{ t('shell.focus') }}</span>
+                <select class="domain-input" :disabled="busy || sending" :value="selected.focusDeviceId ?? ''" @change="focus">
+                  <option value="">{{ t('shell.noFocus') }}</option>
+                  <option v-for="device in data?.devices" :key="device.deviceId" :value="device.deviceId">{{ device.name || device.deviceId }}</option>
+                </select>
+              </label>
+            </div>
           </header>
-          <p v-if="chatError" class="domain-error" role="alert">{{ displayedChatError(chatError) }}</p>
-          <div ref="transcript" class="domain-stack workspace-transcript" role="log" :aria-label="selected.title">
+
+          <div ref="transcript" class="wb-split-main-body workspace-transcript" role="log" :aria-label="selected.title">
+            <p v-if="chatError" class="domain-error" role="alert">{{ displayedChatError(chatError) }}</p>
             <p v-if="historyLoading && !messages.length" class="domain-muted" role="status">{{ t('common.loading') }}</p>
             <p v-else-if="!messages.length && !liveQuestion" class="domain-empty">{{ t('workspace.emptyChat') }}</p>
             <div v-for="message in messages" :key="message.id" class="chat-bubble" :data-side="message.role">
@@ -400,22 +424,30 @@ async function changeRole(event: Event) {
             </div>
             <p v-else-if="sending" class="domain-muted">{{ t('common.loading') }}</p>
           </div>
-          <RouterLink v-if="approvalNeeded" class="domain-button" :to="{ path: '/tasks', query: { view: 'approvals', sessionId: selected.sessionId, personaId: selected.personaId } }">{{ t('workspace.review') }}</RouterLink>
-          <div v-if="noModelConfigured" class="model-warning" role="status">
-            <span>{{ t(poolData?.managedBy === 'platform' ? poolData.privateSelected ? 'models.privateChatUnavailable' : 'models.chatUnavailable' : 'tasks.workspaceNoModel') }}</span>
-            <RouterLink class="domain-button" data-tone="brand" to="/models">{{ t('tasks.workspaceGoModels') }}</RouterLink>
-          </div>
-          <div v-if="pendingTurn && !sending" class="domain-actions">
-            <button class="domain-button" type="button" :disabled="checkingTurn" @click="checkTurn">{{ t('workspace.chatCheckStatus') }}</button>
-            <button v-if="pendingStatus?.retryable" class="domain-button" type="button" :disabled="checkingTurn || busy" @click="retryTurn">{{ t('workspace.chatRetryTurn') }}</button>
-          </div>
-          <form class="domain-stack" @submit.prevent="send">
-            <textarea v-model="question" class="domain-input" :placeholder="t('shell.prompt')" :aria-label="t('shell.prompt')" :disabled="sending" maxlength="16000" required />
-            <div class="domain-actions">
-              <button v-if="sending" class="domain-button" type="button" @click="stream?.abort()"><Square :size="14" />{{ t('shell.stop') }}</button>
-              <button v-else class="domain-button" data-tone="brand" type="submit" :disabled="busy || !question.trim()"><Send :size="14" />{{ t('shell.send') }}</button>
+
+          <footer class="wb-split-main-foot">
+            <RouterLink v-if="approvalNeeded" class="domain-button" :to="{ path: '/tasks', query: { view: 'approvals', sessionId: selected.sessionId, personaId: selected.personaId } }">{{ t('workspace.review') }}</RouterLink>
+            <div v-if="noModelConfigured" class="model-warning" role="status">
+              <span>{{ t(poolData?.managedBy === 'platform' ? poolData.privateSelected ? 'models.privateChatUnavailable' : 'models.chatUnavailable' : 'tasks.workspaceNoModel') }}</span>
+              <RouterLink class="domain-button" data-tone="brand" to="/models">{{ t('tasks.workspaceGoModels') }}</RouterLink>
             </div>
-          </form>
+            <div v-if="pendingTurn && !sending" class="domain-actions">
+              <button class="domain-button" type="button" :disabled="checkingTurn" @click="checkTurn">{{ t('workspace.chatCheckStatus') }}</button>
+              <button v-if="pendingStatus?.retryable" class="domain-button" type="button" :disabled="checkingTurn || busy" @click="retryTurn">{{ t('workspace.chatRetryTurn') }}</button>
+            </div>
+            <form class="workspace-composer domain-stack" @submit.prevent="send">
+              <textarea v-model="question" class="workspace-composer-input" :placeholder="t('shell.prompt')" :aria-label="t('shell.prompt')" :disabled="sending" maxlength="16000" required />
+              <div class="workspace-composer-bar">
+                <button type="button" class="wb-ghost-btn" @click="draftDialog?.open(question, projectId)">
+                  <Sparkles :size="13" />{{ locale === 'zh-CN' ? '工作流草稿' : 'Workflow draft' }}
+                </button>
+                <div class="domain-actions">
+                  <button v-if="sending" class="domain-button" type="button" @click="stream?.abort()"><Square :size="13" />{{ t('shell.stop') }}</button>
+                  <button v-else class="domain-button" data-tone="brand" type="submit" :disabled="busy || !question.trim()"><Send :size="13" />{{ t('shell.send') }}</button>
+                </div>
+              </div>
+            </form>
+          </footer>
         </template>
       </article>
     </div>
@@ -432,30 +464,78 @@ async function changeRole(event: Event) {
 </template>
 
 <style scoped>
-.role-content { padding-top: 8px; }
-.workspace-chat { min-height: min(560px, 72dvh); }
-.workspace-transcript { min-height: 140px; max-height: 55dvh; overflow-y: auto; }
-.chat-bubble { display: grid; gap: 6px; max-width: min(92%, 700px); border-radius: 10px; background: var(--sh-subtle); padding: 10px 12px; }
+.workspace-split { height: calc(100dvh - var(--topbar-h, 46px) - 132px); min-height: 520px; }
+.workspace-side-note { padding: 8px; }
+.workspace-role-group { display: grid; gap: 2px; padding: 2px 0; }
+.workspace-role-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-radius: var(--sh-radius-sm);
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--sh-text-3);
+  cursor: pointer;
+  list-style: none;
+}
+.workspace-role-summary:hover { background: var(--sh-subtle); color: var(--sh-text); }
+.workspace-role-items { display: grid; gap: 2px; padding-top: 2px; }
+.workspace-new-session { justify-self: start; margin-top: 2px; }
+.workspace-empty-pane { place-content: center; }
+.workspace-chat-title { font-size: 14.5px; font-weight: 650; }
+.workspace-chat-controls { gap: 10px; }
+.workspace-inline-select { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.workspace-inline-select select { width: auto; min-width: 110px; padding: 4px 8px; font-size: 12.5px; }
+.workspace-transcript { align-content: start; }
+.chat-bubble { display: grid; gap: 5px; max-width: min(86%, 760px); border-radius: 10px; background: var(--sh-subtle); padding: 10px 13px; }
 .chat-bubble[data-side='user'] { background: var(--sh-brand-soft); justify-self: end; }
-.bubble-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--sh-text-2); }
+.bubble-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--sh-text-3); }
+.workspace-composer {
+  display: grid;
+  gap: 0;
+  border: 1px solid var(--sh-border-strong);
+  border-radius: var(--sh-radius-md);
+  background: var(--sh-card);
+  overflow: hidden;
+}
+.workspace-composer:focus-within { border-color: var(--sh-brand); box-shadow: 0 0 0 2px var(--sh-brand-soft); }
+.workspace-composer-input {
+  width: 100%;
+  min-height: 68px;
+  max-height: 180px;
+  padding: 10px 12px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--sh-text);
+  font: inherit;
+  font-size: 13.5px;
+  resize: vertical;
+  outline: none;
+}
+.workspace-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--sh-border);
+  background: var(--sh-subtle);
+}
 .model-warning {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-radius: var(--sh-radius-control);
   color: var(--sh-warn);
   background: var(--sh-warn-soft);
-  font-size: 13px;
-}
-.workspace-notice {
-  padding: 10px 12px;
-  border-radius: var(--sh-radius-control);
-  color: var(--sh-ok);
-  background: var(--sh-ok-soft);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .workspace-dialog { width: min(430px, calc(100vw - 32px)); }
+@media (max-width: 760px) {
+  .workspace-split { height: auto; min-height: 0; }
+}
 </style>

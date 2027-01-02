@@ -370,129 +370,160 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
         <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows' } }"><Workflow :size="14" />{{ t('sessions.openWorkflows') }}</RouterLink>
       </div>
     </div>
-    <article v-if="workflowSessions.length" class="sh-card domain-section">
-      <h2>{{ t('workbench.workflowSessions') }}</h2>
-      <div v-for="session in workflowSessions" :key="session.id" class="domain-row domain-split">
-        <div class="domain-stack"><strong>{{ providerLabel(session.tool) }}</strong><span class="domain-muted domain-wrap">{{ session.deviceId }}</span></div>
-        <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows', runId: session.runId, stepId: session.id } }">{{ t('common.details') }}</RouterLink>
+    <section v-if="workflowSessions.length" class="domain-stack">
+      <h2 class="wb-section-title">{{ t('workbench.workflowSessions') }} ({{ workflowSessions.length }})</h2>
+      <div class="wb-card-grid">
+        <article v-for="session in workflowSessions" :key="session.id" class="wb-tile">
+          <div class="wb-tile-head">
+            <span class="wb-tile-title"><span class="wb-dot" data-tone="brand" /><span>{{ providerLabel(session.tool) }}</span></span>
+            <RouterLink class="wb-ghost-btn" data-tone="brand" :to="{ path: '/tasks', query: { view: 'workflows', runId: session.runId, stepId: session.id } }">{{ t('common.details') }}</RouterLink>
+          </div>
+          <div class="wb-tile-body">{{ session.deviceId }}</div>
+        </article>
       </div>
-    </article>
-    <div v-if="nativeSessions" class="domain-columns">
-      <aside class="sh-card domain-section">
-        <h2>{{ t('sessions.list') }}</h2>
-        <input
-          v-model="searchQuery"
-          type="search"
-          class="domain-input"
-          :placeholder="t('tasks.sessionSearch')"
-          :aria-label="t('tasks.sessionSearch')"
-        />
-        <label class="domain-muted"><input v-model="includeHidden" type="checkbox" /> {{ t('sessions.showArchived') }}</label>
-        <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-        <div v-else-if="!sessions.length" class="domain-empty-box">
-          <p>{{ searchQuery.trim() ? t('common.noResults') : t('sessions.emptyGuide') }}</p>
-          <RouterLink v-if="!searchQuery.trim()" class="domain-button" data-tone="brand" :to="{ path: '/devices', query: { add: '1' } }"><Plus :size="14" />{{ t('sessions.connectDevice') }}</RouterLink>
+    </section>
+    <div v-if="nativeSessions" class="wb-split-pane sessions-split">
+      <aside class="wb-split-sidebar">
+        <div class="wb-split-sidebar-head">
+          <div class="domain-row domain-split">
+            <h2 class="wb-section-title">{{ t('sessions.list') }} ({{ sessions.length }})</h2>
+            <label class="sessions-archived-toggle domain-muted"><input v-model="includeHidden" type="checkbox" /> {{ t('sessions.showArchived') }}</label>
+          </div>
+          <input
+            v-model="searchQuery"
+            type="search"
+            class="domain-input"
+            :placeholder="t('tasks.sessionSearch')"
+            :aria-label="t('tasks.sessionSearch')"
+          />
         </div>
-        <button
-          v-for="session in sessions" :key="identifier(session)" type="button" class="domain-list-item"
-          :aria-pressed="identifier(session) === selection" @click="selectSession(session)"
-        >
-          <span class="domain-row domain-split"><strong>{{ providerLabel(session.provider) }}</strong><span class="domain-badge" :data-tone="session.remoteTurn || session.nativeVerified ? 'ok' : undefined">{{ t(session.remoteTurn || session.nativeVerified ? 'sessions.verified' : 'sessions.unverified') }}</span></span>
-          <span class="domain-muted domain-truncate">{{ session.deviceId }} · {{ formatRelativeTime(locale, session.updatedAt) }}</span>
-          <span class="domain-muted">{{ t('sessions.messageCount', { count: session.count }) }}</span>
-        </button>
+        <div class="wb-split-sidebar-list">
+          <p v-if="loading && !data" class="domain-muted sessions-side-note" role="status">{{ t('common.loading') }}</p>
+          <div v-else-if="!sessions.length" class="domain-empty-box">
+            <p>{{ searchQuery.trim() ? t('common.noResults') : t('sessions.emptyGuide') }}</p>
+            <RouterLink v-if="!searchQuery.trim()" class="domain-button" data-tone="brand" :to="{ path: '/devices', query: { add: '1' } }"><Plus :size="14" />{{ t('sessions.connectDevice') }}</RouterLink>
+          </div>
+          <button
+            v-for="session in sessions" :key="identifier(session)" type="button" class="domain-list-item"
+            :aria-pressed="identifier(session) === selection" @click="selectSession(session)"
+          >
+            <span class="domain-row domain-split">
+              <strong class="domain-truncate">{{ providerLabel(session.provider) }}</strong>
+              <span class="domain-badge" :data-tone="session.remoteTurn || session.nativeVerified ? 'ok' : undefined">{{ t(session.remoteTurn || session.nativeVerified ? 'sessions.verified' : 'sessions.unverified') }}</span>
+            </span>
+            <span class="domain-muted domain-truncate">{{ session.deviceId }} · {{ formatRelativeTime(locale, session.updatedAt) }}</span>
+            <span class="domain-muted sessions-item-count">{{ t('sessions.messageCount', { count: session.count }) }}</span>
+          </button>
+        </div>
       </aside>
-      <article class="sh-card domain-section">
-        <div v-if="!selected && !sessions.length" class="domain-empty-box">
-          <p>{{ searchQuery.trim() ? t('common.noResults') : t('sessions.emptySelectGuide') }}</p>
-          <div v-if="!searchQuery.trim()" class="domain-actions">
-            <RouterLink class="domain-button" data-tone="brand" :to="{ path: '/devices', query: { add: '1' } }"><Plus :size="14" />{{ t('sessions.connectDevice') }}</RouterLink>
-            <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows' } }"><Workflow :size="14" />{{ t('sessions.openWorkflows') }}</RouterLink>
+      <article class="wb-split-main">
+        <div v-if="!selected && !sessions.length" class="wb-split-main-body sessions-empty-pane">
+          <div class="domain-empty-box">
+            <p>{{ searchQuery.trim() ? t('common.noResults') : t('sessions.emptySelectGuide') }}</p>
+            <div v-if="!searchQuery.trim()" class="domain-actions">
+              <RouterLink class="domain-button" data-tone="brand" :to="{ path: '/devices', query: { add: '1' } }"><Plus :size="14" />{{ t('sessions.connectDevice') }}</RouterLink>
+              <RouterLink class="domain-button" :to="{ path: '/tasks', query: { view: 'workflows' } }"><Workflow :size="14" />{{ t('sessions.openWorkflows') }}</RouterLink>
+            </div>
           </div>
         </div>
-        <p v-else-if="!selected" class="domain-empty">{{ t('sessions.select') }}</p>
+        <div v-else-if="!selected" class="wb-split-main-body sessions-empty-pane">
+          <p class="domain-empty">{{ t('sessions.select') }}</p>
+        </div>
         <template v-else>
-          <header class="domain-header">
-            <div><h2>{{ providerLabel(selected.provider) }}</h2><p class="domain-muted domain-wrap">{{ selected.deviceId }} · {{ selected.workspaceId }}</p></div>
+          <header class="wb-split-main-head">
+            <div class="domain-wrap">
+              <h2 class="sessions-main-title">{{ providerLabel(selected.provider) }}</h2>
+              <p class="domain-muted domain-wrap">{{ selected.deviceId }} · {{ selected.workspaceId }}</p>
+            </div>
             <div class="domain-actions">
-              <button type="button" class="domain-button" :disabled="busy" @click="toggleArchived">{{ t(selected.archived ? 'sessions.restore' : 'sessions.archive') }}</button>
-              <button v-if="selected.remoteIde && selected.content" type="button" class="domain-button" :disabled="busy" @click="openEditor">{{ t('sessions.openIde') }}</button>
+              <button v-if="selected.content" type="button" class="wb-ghost-btn" :disabled="busy" @click="loadHistory">{{ t('sessions.history') }}</button>
+              <button v-if="selected.content && selected.remoteWatch && activeRun && liveState !== 'watching'" type="button" class="domain-button" data-tone="brand" @click="watchRun(liveState === 'disconnected')">
+                <Eye :size="14" />{{ t(liveState === 'disconnected' ? 'sessions.resume' : 'sessions.watch') }}
+              </button>
+              <button v-if="liveState === 'watching'" type="button" class="domain-button" @click="stopWatching()">{{ t('sessions.stopWatch') }}</button>
+              <button v-if="activeRun && selected.remoteInterrupt" type="button" class="domain-button" data-tone="err" :disabled="busy" @click="stopExecution">{{ t('sessions.stopRun') }}</button>
+              <button v-if="selected.remoteIde && selected.content" type="button" class="wb-ghost-btn" :disabled="busy" @click="openEditor">{{ t('sessions.openIde') }}</button>
+              <button type="button" class="wb-ghost-btn" :disabled="busy" @click="toggleArchived">{{ t(selected.archived ? 'sessions.restore' : 'sessions.archive') }}</button>
             </div>
           </header>
-          <details class="domain-details">
-            <summary>{{ consentSummary }}</summary>
-            <div class="domain-stack consent-panel">
-              <label><input v-model="grantedContent" type="checkbox" /> {{ t('sessions.allowContent') }}</label>
-              <label><input v-model="grantedModel" type="checkbox" /> {{ t('sessions.allowModel') }}</label>
-              <p class="domain-muted">{{ t('sessions.accessWindow') }}</p>
+
+          <div class="wb-split-main-body">
+            <details class="domain-details">
+              <summary>{{ consentSummary }}</summary>
+              <div class="domain-stack consent-panel">
+                <label class="domain-row"><input v-model="grantedContent" type="checkbox" /> {{ t('sessions.allowContent') }}</label>
+                <label class="domain-row"><input v-model="grantedModel" type="checkbox" /> {{ t('sessions.allowModel') }}</label>
+                <p class="domain-muted">{{ t('sessions.accessWindow') }}</p>
+                <div class="domain-actions">
+                  <button type="button" class="domain-button" data-tone="brand" :disabled="busy || (!grantedContent && !grantedModel)" @click="setConsent(false)">{{ t('sessions.grant') }}</button>
+                  <button v-if="selected.content || modelGrantedActive" type="button" class="domain-button" :disabled="busy" @click="setConsent(true)">{{ t('sessions.revoke') }}</button>
+                </div>
+              </div>
+            </details>
+
+            <p v-if="liveState === 'watching'" class="domain-row domain-muted" role="status"><Radio :size="14" />{{ t('sessions.streaming') }}</p>
+            <p v-else-if="liveState === 'ended'" class="domain-muted" role="status">{{ t('sessions.ended') }}</p>
+            <p v-else-if="liveState === 'disconnected'" class="domain-muted" role="status">{{ t('sessions.disconnected') }}</p>
+            <p v-else-if="!activeRun" class="domain-muted">{{ t('sessions.noRuns') }}</p>
+
+            <div v-if="history.length || live.length" class="live-transcript domain-stack" role="log" :aria-label="t('nav.sessions')">
+              <div v-for="(message, index) in history" :key="'history-' + index" class="live-message" :data-role="message.role">
+                <div class="message-meta domain-row domain-split">
+                  <strong>{{ roleLabel(message.role) }}</strong>
+                </div>
+                <RawContent v-for="(block, blockIndex) in message.blocks" :key="blockIndex" :text="block.text" />
+              </div>
+              <template v-for="(entry, index) in live" :key="index + ':' + entry.seq">
+                <p v-if="entry.kind === 'gap'" class="domain-muted">{{ t('sessions.gap', { from: entry.from ?? 0, to: entry.to ?? 0 }) }}</p>
+                <details v-else-if="sectionLabels[entry.kind]" class="domain-details">
+                  <summary>{{ t(sectionLabels[entry.kind]) }}<span v-if="entry.at" class="domain-muted"> · {{ formatDate(locale, entry.at) }}</span></summary>
+                  <RawContent :text="entry.text ?? ''" />
+                </details>
+                <div v-else-if="entry.kind === 'goal_progress'" class="live-message">
+                  <div class="message-meta domain-row domain-split">
+                    <strong>{{ t('sessions.progress') }}</strong>
+                    <time v-if="entry.at" class="domain-muted">{{ formatDate(locale, entry.at) }}</time>
+                  </div>
+                  <progress v-if="entry.progress !== undefined" class="domain-progress" :value="entry.progress" max="100" :aria-label="t('sessions.progress')" />
+                  <RawContent :text="entry.text ?? ''" />
+                </div>
+                <div v-else class="live-message" :data-role="entry.kind === 'question' ? 'user' : 'assistant'">
+                  <div class="message-meta domain-row domain-split">
+                    <strong>{{ entry.kind === 'error' ? t('sessions.error') : roleLabel(entry.kind === 'question' ? 'user' : 'assistant') }}</strong>
+                    <time v-if="entry.at" class="domain-muted">{{ formatDate(locale, entry.at) }}</time>
+                  </div>
+                  <RawContent :text="entry.text ?? ''" />
+                </div>
+              </template>
+            </div>
+
+            <div v-if="matchingTasks.length" class="domain-actions">
+              <RouterLink
+                v-for="task in matchingTasks.slice(0, 5)"
+                :key="task.taskId"
+                class="domain-badge task-badge-link"
+                :to="{ path: '/tasks', query: { view: 'all', task: task.taskId } }"
+              >{{ t(taskStatus(task.status)) }}</RouterLink>
+            </div>
+          </div>
+
+          <footer v-if="(canTurn && !pending) || pending" class="wb-split-main-foot">
+            <form v-if="canTurn && !pending" class="sessions-composer" @submit.prevent="submit">
+              <textarea v-model="prompt" class="sessions-composer-input" :placeholder="t('sessions.reply')" :aria-label="t('sessions.reply')" maxlength="16000" required />
+              <div class="sessions-composer-bar">
+                <span class="domain-muted">{{ t('sessions.pending') }}</span>
+                <button type="submit" class="domain-button" data-tone="brand" :disabled="busy || !prompt.trim()"><Send :size="13" />{{ t('sessions.submit') }}</button>
+              </div>
+            </form>
+            <div v-if="pending" class="domain-stack">
+              <p>{{ t('sessions.pending') }}</p>
+              <label class="domain-row"><input v-model="approvalConfirmed" type="checkbox" /> {{ t('tasks.sessionApproval') }}</label>
               <div class="domain-actions">
-                <button type="button" class="domain-button" :disabled="busy || (!grantedContent && !grantedModel)" @click="setConsent(false)">{{ t('sessions.grant') }}</button>
-                <button v-if="selected.content || modelGrantedActive" type="button" class="domain-button" :disabled="busy" @click="setConsent(true)">{{ t('sessions.revoke') }}</button>
+                <button type="button" class="domain-button" data-tone="brand" :disabled="busy || !approvalConfirmed" @click="approve">{{ t('common.approve') }}</button>
+                <button type="button" class="domain-button" :disabled="busy" @click="reject">{{ t('common.reject') }}</button>
               </div>
             </div>
-          </details>
-          <div class="domain-actions">
-            <button v-if="selected.content" type="button" class="domain-button" :disabled="busy" @click="loadHistory">{{ t('sessions.history') }}</button>
-            <button v-if="selected.content && selected.remoteWatch && activeRun && liveState !== 'watching'" type="button" class="domain-button" @click="watchRun(liveState === 'disconnected')">
-              <Eye :size="15" />{{ t(liveState === 'disconnected' ? 'sessions.resume' : 'sessions.watch') }}
-            </button>
-            <button v-if="liveState === 'watching'" type="button" class="domain-button" @click="stopWatching()">{{ t('sessions.stopWatch') }}</button>
-            <button v-if="activeRun && selected.remoteInterrupt" type="button" class="domain-button" data-tone="err" :disabled="busy" @click="stopExecution">{{ t('sessions.stopRun') }}</button>
-          </div>
-          <p v-if="liveState === 'watching'" class="domain-row domain-muted" role="status"><Radio :size="15" />{{ t('sessions.streaming') }}</p>
-          <p v-else-if="liveState === 'ended'" class="domain-muted" role="status">{{ t('sessions.ended') }}</p>
-          <p v-else-if="liveState === 'disconnected'" class="domain-muted" role="status">{{ t('sessions.disconnected') }}</p>
-          <p v-else-if="!activeRun" class="domain-muted">{{ t('sessions.noRuns') }}</p>
-          <div v-if="history.length || live.length" class="live-transcript domain-stack" role="log" :aria-label="t('nav.sessions')">
-            <div v-for="(message, index) in history" :key="'history-' + index" class="live-message" :data-role="message.role">
-              <div class="message-meta domain-row domain-split">
-                <strong>{{ roleLabel(message.role) }}</strong>
-              </div>
-              <RawContent v-for="(block, blockIndex) in message.blocks" :key="blockIndex" :text="block.text" />
-            </div>
-            <template v-for="(entry, index) in live" :key="index + ':' + entry.seq">
-              <p v-if="entry.kind === 'gap'" class="domain-muted">{{ t('sessions.gap', { from: entry.from ?? 0, to: entry.to ?? 0 }) }}</p>
-              <details v-else-if="sectionLabels[entry.kind]" class="domain-details">
-                <summary>{{ t(sectionLabels[entry.kind]) }}<span v-if="entry.at" class="domain-muted"> · {{ formatDate(locale, entry.at) }}</span></summary>
-                <RawContent :text="entry.text ?? ''" />
-              </details>
-              <div v-else-if="entry.kind === 'goal_progress'" class="live-message">
-                <div class="message-meta domain-row domain-split">
-                  <strong>{{ t('sessions.progress') }}</strong>
-                  <time v-if="entry.at" class="domain-muted">{{ formatDate(locale, entry.at) }}</time>
-                </div>
-                <progress v-if="entry.progress !== undefined" class="domain-progress" :value="entry.progress" max="100" :aria-label="t('sessions.progress')" />
-                <RawContent :text="entry.text ?? ''" />
-              </div>
-              <div v-else class="live-message" :data-role="entry.kind === 'question' ? 'user' : 'assistant'">
-                <div class="message-meta domain-row domain-split">
-                  <strong>{{ entry.kind === 'error' ? t('sessions.error') : roleLabel(entry.kind === 'question' ? 'user' : 'assistant') }}</strong>
-                  <time v-if="entry.at" class="domain-muted">{{ formatDate(locale, entry.at) }}</time>
-                </div>
-                <RawContent :text="entry.text ?? ''" />
-              </div>
-            </template>
-          </div>
-          <div v-if="matchingTasks.length" class="domain-actions">
-            <RouterLink
-              v-for="task in matchingTasks.slice(0, 5)"
-              :key="task.taskId"
-              class="domain-badge task-badge-link"
-              :to="{ path: '/tasks', query: { view: 'all', task: task.taskId } }"
-            >{{ t(taskStatus(task.status)) }}</RouterLink>
-          </div>
-          <form v-if="canTurn && !pending" class="domain-stack" @submit.prevent="submit">
-            <label class="domain-field">{{ t('sessions.reply') }}<textarea v-model="prompt" class="domain-input" maxlength="16000" required /></label>
-            <div><button type="submit" class="domain-button" data-tone="brand" :disabled="busy || !prompt.trim()"><Send :size="14" />{{ t('sessions.submit') }}</button></div>
-          </form>
-          <div v-if="pending" class="domain-stack">
-            <p>{{ t('sessions.pending') }}</p>
-            <label><input v-model="approvalConfirmed" type="checkbox" /> {{ t('tasks.sessionApproval') }}</label>
-            <div class="domain-actions">
-              <button type="button" class="domain-button" data-tone="brand" :disabled="busy || !approvalConfirmed" @click="approve">{{ t('common.approve') }}</button>
-              <button type="button" class="domain-button" :disabled="busy" @click="reject">{{ t('common.reject') }}</button>
-            </div>
-          </div>
+          </footer>
         </template>
       </article>
     </div>
@@ -500,18 +531,57 @@ const sectionLabels: Record<string, 'sessions.tool' | 'sessions.files'> = {
 </template>
 
 <style scoped>
-.consent-panel { padding-top: 10px; }
-.live-transcript { max-height: 50vh; overflow: auto; overscroll-behavior: contain; }
-.live-message { display: grid; gap: 6px; border-radius: var(--sh-radius-control); background: var(--sh-subtle); padding: 10px; }
+.sessions-split { height: calc(100dvh - var(--topbar-h, 46px) - 132px); min-height: 500px; }
+.sessions-archived-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; cursor: pointer; }
+.sessions-side-note { padding: 8px; }
+.sessions-item-count { font-size: 11.5px; }
+.sessions-empty-pane { place-content: center; }
+.sessions-main-title { font-size: 14.5px; font-weight: 650; }
+.consent-panel { padding-top: 8px; }
+.live-transcript { align-content: start; }
+.live-message { display: grid; gap: 5px; border-radius: var(--sh-radius-control); background: var(--sh-subtle); padding: 10px 12px; }
 .live-message[data-role='user'] { background: var(--sh-brand-soft); }
-.message-meta { font-size: 12px; color: var(--sh-text-2); }
+.message-meta { font-size: 11.5px; color: var(--sh-text-3); }
+.sessions-composer {
+  display: grid;
+  border: 1px solid var(--sh-border-strong);
+  border-radius: var(--sh-radius-md);
+  background: var(--sh-card);
+  overflow: hidden;
+}
+.sessions-composer:focus-within { border-color: var(--sh-brand); box-shadow: 0 0 0 2px var(--sh-brand-soft); }
+.sessions-composer-input {
+  width: 100%;
+  min-height: 64px;
+  max-height: 160px;
+  padding: 9px 12px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--sh-text);
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+  outline: none;
+}
+.sessions-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--sh-border);
+  background: var(--sh-subtle);
+}
 .session-notice {
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-radius: var(--sh-radius-control);
   color: var(--sh-ok);
   background: var(--sh-ok-soft);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .task-badge-link { text-decoration: none; }
 .task-badge-link:hover { filter: brightness(0.92); }
+@media (max-width: 760px) {
+  .sessions-split { height: auto; min-height: 0; }
+}
 </style>

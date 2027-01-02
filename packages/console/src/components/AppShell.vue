@@ -407,10 +407,10 @@ onBeforeUnmount(() => {
   </div>
 </template>
 <style scoped>
-.sh-console { --sidebar-w: 242px; background:var(--sh-bg); color:var(--sh-text); }
-.sh-console[data-compact] { --sidebar-w:64px; }
+.sh-console { --sidebar-w: 214px; background:var(--sh-bg); color:var(--sh-text); }
+.sh-console[data-compact] { --sidebar-w:56px; }
 .desktop-sidebar,.workspace-topbar { background:var(--sh-sidebar); }
-.desktop-sidebar { padding:12px 10px; overflow:hidden; gap:12px; }
+.desktop-sidebar { padding:10px 8px; overflow:hidden; gap:10px; }
 .sidebar-brand { display:flex; align-items:center; justify-content:space-between; gap:4px; }
 .sh-console .brand { padding:0 4px; }
 .sh-console .brand-mark { background:transparent; border:0; padding:0; overflow:hidden; }

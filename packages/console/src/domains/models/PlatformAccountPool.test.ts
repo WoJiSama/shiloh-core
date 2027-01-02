@@ -52,14 +52,18 @@ it('renders hourly usage and updates a credential with only its identifier', asy
   try {
     await flushPromises()
     expect(transport.query).toHaveBeenCalledWith(accountPoolPath, [accountPoolTag])
-    expect(wrapper.text()).toContain('My hourly usage')
-    expect(wrapper.text()).toContain('key-fixture')
+    await wrapper.get('[data-testid="pool-channel-card"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="pool-channel-drawer"]').text()).toContain('key-fixture')
     await wrapper.findAll('button').find(button => button.text() === 'models.probe')!.trigger('click')
     await flushPromises()
     expect(transport.mutate).toHaveBeenCalledWith(accountPoolPath, expect.objectContaining({
       method: 'POST', body: JSON.stringify({ action: 'probe', channelId: 'api-fixture', keyId: 'key-fixture' }),
     }), [accountPoolTag])
     expect(wrapper.get('[role="status"]').text()).toContain('Probe complete')
+    await wrapper.findAll('button[role="tab"]').find(tab => tab.text().includes('Usage'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('My hourly usage')
   } finally { wrapper.unmount() }
 })
 
@@ -101,21 +105,25 @@ it('keeps rejected channel drafts and sends only bound references to the selecte
     expect(JSON.parse(transport.mutate.mock.calls[1]![1].body)).toMatchObject({
       action: 'add-channel', channelId: 'sandbox', endpointRef: 'config:model:0', aliases: { chat: 'example' },
     })
+    await wrapper.findAll('[data-testid="pool-channel-card"]')[1]!.trigger('click')
+    await flushPromises()
     await choose('Add credential')
     await wrapper.get('input[pattern]').setValue('env:SHILOH_MODEL_FIRST')
+    await wrapper.findAll('[data-testid="pool-channel-card"]')[1]!.trigger('click')
+    await flushPromises()
     await choose('Add credential')
     expect(wrapper.get('input[pattern]').element).toHaveProperty('value', '')
-    await wrapper.get('input').setValue('key-secondary')
+    await wrapper.get('[data-testid="pool-channel-drawer"] form input').setValue('key-secondary')
     await wrapper.get('input[pattern]').setValue('env:OTHER')
-    await wrapper.get('form').trigger('submit')
+    await wrapper.get('[data-testid="pool-channel-drawer"] form').trigger('submit')
     expect(transport.mutate).toHaveBeenCalledTimes(2)
     await wrapper.get('input[pattern]').setValue('env:SHILOH_MODEL_SECOND')
-    await wrapper.get('form').trigger('submit')
+    await wrapper.get('[data-testid="pool-channel-drawer"] form').trigger('submit')
     await flushPromises()
     expect(JSON.parse(transport.mutate.mock.calls[2]![1].body)).toEqual({
       action: 'add-key', channelId: 'secondary', keyId: 'key-secondary', credentialRef: 'env:SHILOH_MODEL_SECOND',
     })
-    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pool-channel-drawer"] form').exists()).toBe(false)
   } finally { wrapper.unmount() }
 })
 
@@ -133,7 +141,9 @@ it('keeps private credentials write-only and clears the password field after eac
     await flushPromises()
     expect(wrapper.text()).toContain('Private models')
     expect(wrapper.text()).not.toMatch(/key-fixture|Add channel|Add credential|Edit routing|CLI channels/u)
-    await wrapper.findAll('button').find(button => button.text() === 'Add private model')!.trigger('click')
+    await wrapper.findAll('button[role="tab"]').find(tab => tab.text().includes('Private models'))!.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('Add private model'))!.trigger('click')
     await wrapper.get('input[name="baseUrl"]').setValue('https://provider.example/v1')
     await wrapper.get('input[name="model"]').setValue('personal')
     const password = wrapper.get('input[type="password"]')
@@ -162,6 +172,8 @@ it('updates and removes a private model with its current revision', async () => 
   const button = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!
   try {
     await flushPromises()
+    await wrapper.findAll('button[role="tab"]').find(tab => tab.text().includes('Private models'))!.trigger('click')
+    await flushPromises()
     expect(wrapper.text()).toContain('API key saved')
     await button('Edit').trigger('click')
     expect(wrapper.get('input[type="password"]').element).toHaveProperty('value', '')
@@ -186,6 +198,8 @@ it('reports private credential failures and tests the selected revision without 
   transport.mutate.mockResolvedValue({ privateChannels: [{ ...channel, credentialState: 'active', reason: '', revision: 8 }] })
   const wrapper = mount(PlatformAccountPool)
   try {
+    await flushPromises()
+    await wrapper.findAll('button[role="tab"]').find(tab => tab.text().includes('Private models'))!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Credential disabled')
     expect(wrapper.text()).toContain('The provider rejected the API key')
@@ -214,5 +228,66 @@ it('lets members with routing access edit only the shared model, priority and we
     await flushPromises()
     expect(JSON.parse(transport.mutate.mock.calls[0]![1].body)).toEqual({ action: 'route', channelId: 'api-fixture',
       priority: 8, weight: 3, aliases: { model: 'shared-updated' } })
+  } finally { wrapper.unmount() }
+})
+
+it('humanizes auto-generated v8 channels and legacy-v8 keys, and groups channels by purpose filter', async () => {
+  transport.query.mockResolvedValue({
+    ...data,
+    channels: [
+      {
+        channelId: 'v8-0dc68b0f0374d1f4bc96aa4119041436',
+        provider: 'images',
+        track: 'api',
+        aliases: {
+          'tools.images.generation': 'grok-imagine-image-quality',
+          model: 'grok-imagine-image-quality',
+          grok: 'grok-imagine-image-quality',
+        },
+        enabled: true,
+        priority: 2,
+        weight: 1,
+      },
+      {
+        channelId: 'v8-2972597f7743660aeeebd92d8988101f',
+        provider: 'openai',
+        track: 'api',
+        aliases: {
+          personMemoryExtraction: 'gpt-4o-mini',
+          model: 'gpt-4o-mini',
+        },
+        enabled: true,
+        priority: 0,
+        weight: 1,
+      },
+    ],
+    keys: [
+      {
+        channelId: 'v8-0dc68b0f0374d1f4bc96aa4119041436',
+        keyId: 'legacy-v8',
+        state: 'active',
+        reason: '',
+        changedMs: 10,
+        cooldownUntil: 0,
+        latencyMs: 0,
+      },
+    ],
+  })
+  const wrapper = mount(PlatformAccountPool)
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('Image generation · grok-imagine-image-quality')
+    expect(wrapper.text()).toContain('Personal memory extraction · gpt-4o-mini')
+    expect(wrapper.text()).not.toContain('v8-0dc68b0f0374d1f4bc96aa4119041436')
+    expect(wrapper.text()).not.toContain('legacy-v8')
+    expect(wrapper.findAll('[data-testid="pool-channel-card"]')).toHaveLength(2)
+
+    await wrapper.findAll('.wb-pill').find((chip) => chip.text().includes('Image tools'))!.trigger('click')
+    expect(wrapper.findAll('[data-testid="pool-channel-card"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="pool-channel-card"]').text()).toContain('grok-imagine-image-quality')
+
+    await wrapper.get('[data-testid="pool-channel-card"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="pool-channel-drawer"]').text()).toContain('Default config key')
   } finally { wrapper.unmount() }
 })

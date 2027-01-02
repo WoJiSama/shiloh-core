@@ -70,6 +70,7 @@ const downloadTargets = computed(() => [
 ])
 
 const activeFilter = ref<DeviceFilter>('all')
+const searchText = ref('')
 const addDialog = ref<HTMLDialogElement>()
 const addDialogOpen = ref(false)
 const addTab = ref<AddDeviceTab>('Desktop')
@@ -174,11 +175,14 @@ const unifiedDevices = computed<UnifiedDeviceEntry[]>(() => {
   return [...byId.values()].sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
 })
 
-const filteredDevices = computed(() =>
-  activeFilter.value === 'all'
-    ? unifiedDevices.value
-    : unifiedDevices.value.filter((item) => item.transport === activeFilter.value)
-)
+const filteredDevices = computed(() => {
+  const q = searchText.value.trim().toLowerCase()
+  return unifiedDevices.value.filter((item) => {
+    if (activeFilter.value !== 'all' && item.transport !== activeFilter.value) return false
+    if (!q) return true
+    return [item.name, item.deviceId, item.platform].some((field) => field.toLowerCase().includes(q))
+  })
+})
 
 const onlineCount = computed(() => unifiedDevices.value.filter((item) => item.online).length)
 
@@ -524,6 +528,55 @@ async function approveUpgrade(node: DeviceNode) {
       </div>
     </header>
 
+    <div
+      v-if="(enrollment && (enrollment.self || enrollment.endpoint || missingEndpoint)) || nodeData?.controls?.length || canPair || canUseSsh"
+      class="wb-status-bar"
+    >
+      <div class="wb-status-bar-main">
+        <span class="wb-dot" :data-tone="missingEndpoint ? 'warn' : 'ok'" aria-hidden="true" />
+        <template v-if="enrollment?.self">
+          <span>{{ t('devices.hub') }}</span>
+          <strong>{{ enrollment.self.name }}</strong>
+        </template>
+        <span v-else-if="enrollment?.endpoint">{{ t('devices.hubEndpoint') }}</span>
+        <span v-if="enrollment?.endpoint" class="domain-muted domain-wrap">{{ enrollment.endpoint }}</span>
+        <span v-else-if="missingEndpoint" class="domain-muted">
+          {{ t(canManageHost ? 'devices.endpointMissing' : 'devices.enrollmentEndpointUnavailable') }}
+        </span>
+        <template v-for="control in nodeData?.controls" :key="control.deviceId">
+          <span class="domain-muted">·</span>
+          <span>{{ controlName(control.deviceId) }}: {{ t(control.enabled ? 'devices.nodeEnabled' : 'devices.nodeDisabled') }}</span>
+          <button type="button" class="wb-ghost-btn" data-tone="brand" :disabled="busy" data-testid="device-host-toggle" @click="changeNode(control)">
+            {{ t(control.enabled ? 'devices.stopNode' : 'devices.startNode') }}
+          </button>
+        </template>
+      </div>
+      <div class="domain-actions">
+        <RouterLink v-if="missingEndpoint && canManageHost" to="/settings#transport-security" class="wb-ghost-btn" data-tone="brand">
+          {{ t('devices.openTransportSettings') }}
+        </RouterLink>
+        <RouterLink v-if="canPair || canUseSsh" to="/devices/access" class="wb-ghost-btn">
+          {{ t(canUseSsh && canPair ? 'devices.moreActions' : canPair ? 'devices.transfers' : 'devices.openSsh') }}
+        </RouterLink>
+      </div>
+    </div>
+
+    <div v-if="nodeData || enrollment" class="wb-kpi-grid">
+      <div class="wb-kpi">
+        <span class="wb-kpi-label">{{ t('devices.connected') }}</span>
+        <strong class="wb-kpi-value" :data-tone="onlineCount > 0 ? 'ok' : undefined">{{ onlineCount }} / {{ unifiedDevices.length }}</strong>
+        <span class="wb-kpi-sub">{{ t('devices.summaryOnline', { online: onlineCount, total: unifiedDevices.length }) }}</span>
+      </div>
+      <div v-for="transport in transports" :key="transport.id" class="wb-kpi">
+        <span class="wb-kpi-label">
+          <span>{{ t(transport.label) }}</span>
+          <component :is="transport.icon" :size="14" aria-hidden="true" />
+        </span>
+        <strong v-if="nodeData" class="wb-kpi-value device-total">{{ transportCount(transport) }}</strong>
+        <strong v-else class="wb-kpi-value">—</strong>
+      </div>
+    </div>
+
     <p v-if="actionError && !addDialogOpen" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
     <div v-if="actionNotice" class="device-approved-notice domain-row domain-split" role="status">
       <div class="domain-row">
@@ -552,85 +605,86 @@ async function approveUpgrade(node: DeviceNode) {
       <div class="domain-row domain-split">
         <div class="domain-row">
           <span class="device-pulse" aria-hidden="true" />
-          <BellRing :size="18" />
+          <BellRing :size="16" />
           <div>
             <h2>{{ t('devices.pendingTitle', { count: pendingDevices.length }) }}</h2>
             <p class="domain-muted">{{ t('devices.pendingHint') }}</p>
           </div>
         </div>
       </div>
-      <div v-for="device in pendingDevices" :key="device.deviceId" class="device-approval-item domain-stack" data-testid="pending-approval-item" :data-device-id="device.deviceId">
-        <div class="domain-row domain-split">
-          <div class="domain-row">
-            <strong>{{ device.name }}</strong>
-            <span class="domain-badge">{{ platformLabels[device.platform] ?? device.platform }}</span>
-            <span class="domain-badge" data-tone="warn">{{ t('status.pending') }}</span>
+      <div class="wb-card-grid-wide">
+        <div v-for="device in pendingDevices" :key="device.deviceId" class="device-approval-item domain-stack" data-testid="pending-approval-item" :data-device-id="device.deviceId">
+          <div class="domain-row domain-split">
+            <div class="domain-row">
+              <strong>{{ device.name }}</strong>
+              <span class="domain-badge">{{ platformLabels[device.platform] ?? device.platform }}</span>
+              <span class="domain-badge" data-tone="warn">{{ t('status.pending') }}</span>
+            </div>
+            <span class="domain-muted domain-numeric">{{ t('devices.expiresIn', { seconds: remainingSeconds(device.expiresAt) }) }}</span>
           </div>
-          <span class="domain-muted domain-numeric">{{ t('devices.expiresIn', { seconds: remainingSeconds(device.expiresAt) }) }}</span>
-        </div>
-        <div v-if="device.verificationCode" class="device-hub-code domain-row">
-          <span class="domain-muted">{{ t('devices.hubCode') }}</span>
-          <strong class="device-code-value domain-numeric">{{ device.verificationCode }}</strong>
-        </div>
-        <form class="device-approval-form" @submit.prevent="decide(device, 'approve')">
-          <label class="domain-field">
-            {{ t('devices.code') }}
-            <input
-              v-model="codes[device.deviceId]"
-              class="domain-input device-code-input"
-              inputmode="numeric"
-              maxlength="6"
-              :placeholder="t('devices.codePlaceholder')"
-              required
-              autocomplete="off"
-              @input="delete codeErrors[device.deviceId]"
-            />
-          </label>
-          <label v-if="isDesktopEnrollment(device)" class="device-pet-option domain-row">
-            <input v-model="enablePetOnApprove" type="checkbox" data-testid="enable-pet-on-approve" />
-            <span>{{ t('devices.enablePetOnApprove') }}</span>
-          </label>
-          <div class="domain-actions">
-            <button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('devices.approveNow') }}</button>
-            <button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button>
+          <div v-if="device.verificationCode" class="device-hub-code domain-row">
+            <span class="domain-muted">{{ t('devices.hubCode') }}</span>
+            <strong class="device-code-value domain-numeric">{{ device.verificationCode }}</strong>
           </div>
-        </form>
-        <p v-if="codeErrors[device.deviceId]" class="domain-error" role="alert">{{ codeErrors[device.deviceId] }}</p>
+          <form class="device-approval-form" @submit.prevent="decide(device, 'approve')">
+            <label class="domain-field">
+              {{ t('devices.code') }}
+              <input
+                v-model="codes[device.deviceId]"
+                class="domain-input device-code-input"
+                inputmode="numeric"
+                maxlength="6"
+                :placeholder="t('devices.codePlaceholder')"
+                required
+                autocomplete="off"
+                @input="delete codeErrors[device.deviceId]"
+              />
+            </label>
+            <label v-if="isDesktopEnrollment(device)" class="device-pet-option domain-row">
+              <input v-model="enablePetOnApprove" type="checkbox" data-testid="enable-pet-on-approve" />
+              <span>{{ t('devices.enablePetOnApprove') }}</span>
+            </label>
+            <div class="domain-actions">
+              <button type="submit" class="domain-button" data-tone="brand" :disabled="busy">{{ t('devices.approveNow') }}</button>
+              <button type="button" class="domain-button" :disabled="busy" @click="decide(device, 'deny')">{{ t('common.reject') }}</button>
+            </div>
+          </form>
+          <p v-if="codeErrors[device.deviceId]" class="domain-error" role="alert">{{ codeErrors[device.deviceId] }}</p>
+        </div>
       </div>
     </section>
 
-    <article class="sh-card domain-section" data-testid="device-fleet-card">
-      <header class="domain-header">
+    <section class="domain-stack" data-testid="device-fleet-card">
+      <div class="wb-toolbar">
         <div class="domain-row">
-          <h2 id="desktop-companion">{{ t('devices.connected') }}</h2>
-          <span v-if="nodeData || enrollment" class="domain-badge" :data-tone="onlineCount > 0 ? 'ok' : undefined">
-            {{ t('devices.summaryOnline', { online: onlineCount, total: unifiedDevices.length }) }}
-          </span>
+          <h2 id="desktop-companion" class="wb-section-title">{{ t('devices.connected') }} ({{ filteredDevices.length }})</h2>
+          <div class="wb-pills" role="group" :aria-label="t('devices.summaryFilterHint')">
+            <button type="button" class="wb-pill" :aria-pressed="activeFilter === 'all'" @click="activeFilter = 'all'">
+              <span>{{ t('devices.summaryAll') }}</span>
+              <strong class="domain-numeric">{{ unifiedDevices.length }}</strong>
+            </button>
+            <button
+              v-for="transport in transports"
+              :key="transport.id"
+              type="button"
+              class="wb-pill"
+              :aria-pressed="activeFilter === transport.id"
+              @click="activeFilter = activeFilter === transport.id ? 'all' : transport.id"
+            >
+              <component :is="transport.icon" :size="13" aria-hidden="true" />
+              <span>{{ t(transport.label) }}</span>
+            </button>
+          </div>
         </div>
-        <div class="device-filter-bar" role="group" :aria-label="t('devices.summaryFilterHint')">
-          <button
-            type="button"
-            class="device-filter-chip"
-            :aria-pressed="activeFilter === 'all'"
-            @click="activeFilter = 'all'"
-          >
-            <span>{{ t('devices.summaryAll') }}</span>
-            <strong class="domain-numeric">{{ unifiedDevices.length }}</strong>
-          </button>
-          <button
-            v-for="transport in transports"
-            :key="transport.id"
-            type="button"
-            class="device-filter-chip"
-            :aria-pressed="activeFilter === transport.id"
-            @click="activeFilter = activeFilter === transport.id ? 'all' : transport.id"
-          >
-            <component :is="transport.icon" :size="14" aria-hidden="true" />
-            <span>{{ t(transport.label) }}</span>
-            <strong v-if="nodeData" class="device-total domain-numeric">{{ transportCount(transport) }}</strong>
-          </button>
-        </div>
-      </header>
+        <input
+          v-if="unifiedDevices.length > 2"
+          v-model="searchText"
+          type="search"
+          class="wb-search"
+          :placeholder="t('devices.connected')"
+          :aria-label="t('devices.connected')"
+        />
+      </div>
 
       <div v-if="nodeError && insecureHttp && !insecureAllowed" class="domain-stack">
         <p class="domain-error" role="alert">{{ t('devices.secureGuide') }}</p>
@@ -655,37 +709,56 @@ async function approveUpgrade(node: DeviceNode) {
 
       <div v-else-if="!filteredDevices.length" class="domain-empty-box">
         <p>{{ t('devices.emptyFiltered') }}</p>
-        <button type="button" class="domain-button" @click="activeFilter = 'all'">{{ t('devices.showAll') }}</button>
+        <button type="button" class="domain-button" @click="activeFilter = 'all'; searchText = ''">{{ t('devices.showAll') }}</button>
       </div>
 
-      <div v-else class="device-list domain-stack">
+      <div v-else class="wb-card-grid-wide">
         <article
           v-for="item in filteredDevices"
           :key="item.deviceId"
-          class="device-row domain-stack"
+          class="wb-tile"
           data-testid="device-item"
           :data-device-id="item.deviceId"
         >
-          <div class="domain-row domain-split device-row-head">
-            <div class="domain-stack device-row-title">
-              <div class="domain-row">
-                <h3 class="domain-wrap">{{ item.name }}</h3>
-                <span class="domain-badge" :data-tone="item.online ? 'ok' : undefined">
-                  {{ item.node ? t(item.online ? 'common.online' : 'common.offline') : t('devices.waitingOnline') }}
-                </span>
-                <span class="domain-badge">{{ t(transportLabelKey(item.transport)) }}</span>
-                <span v-if="item.enrollment" class="domain-badge">
-                  {{ t(item.enrollment.configurationManaged ? 'devices.staticOwnership' : 'devices.personalOwnership') }}
-                </span>
-              </div>
-              <p class="domain-muted domain-wrap">
-                {{ [platformLabels[item.platform] ?? item.platform, item.deviceId].filter(Boolean).join(' · ') }}
-              </p>
+          <div class="wb-tile-head">
+            <div class="wb-tile-title">
+              <span class="wb-dot" :data-tone="item.online ? 'ok' : undefined" aria-hidden="true" />
+              <h3 class="domain-truncate">{{ item.name }}</h3>
             </div>
+            <span class="domain-badge" :data-tone="item.online ? 'ok' : undefined">
+              {{ item.node ? t(item.online ? 'common.online' : 'common.offline') : t('devices.waitingOnline') }}
+            </span>
+          </div>
+
+          <div class="domain-actions">
+            <span class="domain-badge">{{ t(transportLabelKey(item.transport)) }}</span>
+            <span v-if="item.platform" class="domain-badge">{{ platformLabels[item.platform] ?? item.platform }}</span>
+            <span v-if="item.enrollment" class="domain-badge">
+              {{ t(item.enrollment.configurationManaged ? 'devices.staticOwnership' : 'devices.personalOwnership') }}
+            </span>
+          </div>
+
+          <div class="wb-tile-body">
+            <span class="domain-truncate" :title="item.deviceId">{{ item.deviceId }}</span>
+            <span v-if="item.node?.transport === 'workflow' && item.node.online">
+              {{ t(item.node.busy ? 'devices.workflowBusy' : item.node.workflowReady ? 'devices.workflowReady' : 'devices.workflowUnavailable') }}
+            </span>
+            <span v-if="item.node?.online && item.node.connectedAt">
+              {{ t('devices.connectedAt', { time: formatDate(locale, item.node.connectedAt) }) }}
+            </span>
+            <span v-else-if="item.node && !item.node.online && item.node.disconnectedAt">
+              {{ t('devices.disconnectedAt', { time: formatDate(locale, item.node.disconnectedAt) }) }}
+            </span>
+            <span v-if="item.node?.upgrade === 'pending'">{{ t('devices.upgradePending') }}</span>
+            <span v-if="item.node?.fingerprint" class="domain-truncate" :title="item.node.fingerprint">{{ item.node.fingerprint }}</span>
+          </div>
+
+          <div class="wb-tile-foot">
             <div class="domain-actions">
               <button
                 v-if="item.node && canUsePet(item.node)"
-                class="domain-button"
+                class="wb-ghost-btn"
+                data-tone="brand"
                 type="button"
                 data-testid="device-pet-toggle"
                 :disabled="busy"
@@ -697,7 +770,7 @@ async function approveUpgrade(node: DeviceNode) {
               <button
                 v-if="item.node && canUseSsh && canUpgrade(item.node)"
                 type="button"
-                class="domain-button"
+                class="wb-ghost-btn"
                 :disabled="busy"
                 @click="requestUpgrade(item.node)"
               >
@@ -706,104 +779,46 @@ async function approveUpgrade(node: DeviceNode) {
               <button
                 v-else-if="item.node && canUseSsh && item.node.pending?.operation === 'upgrade'"
                 type="button"
-                class="domain-button"
+                class="wb-ghost-btn"
                 data-tone="brand"
                 :disabled="busy"
                 @click="approveUpgrade(item.node)"
               >
                 {{ t('common.approve') }}
               </button>
-              <button
-                v-if="canPair && item.enrollment && item.enrollment.status === 'approved' && !item.enrollment.configurationManaged"
-                type="button"
-                class="domain-button"
-                data-tone="err"
-                :disabled="busy"
-                @click="decide(item.enrollment, 'revoke')"
-              >
-                {{ t('devices.revoke') }}
-              </button>
             </div>
-          </div>
-
-          <div class="device-meta-row domain-row">
-            <span v-if="item.node?.transport === 'workflow' && item.node.online" class="domain-muted">
-              {{ t(item.node.busy ? 'devices.workflowBusy' : item.node.workflowReady ? 'devices.workflowReady' : 'devices.workflowUnavailable') }}
-            </span>
-            <span v-if="item.node?.online && item.node.connectedAt" class="domain-muted">
-              {{ t('devices.connectedAt', { time: formatDate(locale, item.node.connectedAt) }) }}
-            </span>
-            <span v-else-if="item.node && !item.node.online && item.node.disconnectedAt" class="domain-muted">
-              {{ t('devices.disconnectedAt', { time: formatDate(locale, item.node.disconnectedAt) }) }}
-            </span>
-            <span v-if="item.node?.upgrade === 'pending'" class="domain-muted">{{ t('devices.upgradePending') }}</span>
-            <span v-if="item.node?.fingerprint" class="domain-muted domain-wrap">{{ item.node.fingerprint }}</span>
+            <button
+              v-if="canPair && item.enrollment && item.enrollment.status === 'approved' && !item.enrollment.configurationManaged"
+              type="button"
+              class="wb-ghost-btn"
+              data-tone="err"
+              :disabled="busy"
+              @click="decide(item.enrollment, 'revoke')"
+            >
+              {{ t('devices.revoke') }}
+            </button>
           </div>
         </article>
       </div>
-    </article>
-
-    <article v-if="nodeData?.controls?.length" class="sh-card domain-section">
-      <h2>{{ t('devices.hostControls') }}</h2>
-      <div v-for="control in nodeData.controls" :key="control.deviceId" class="device-row domain-row domain-split">
-        <div class="domain-stack">
-          <strong class="domain-wrap">{{ controlName(control.deviceId) }}</strong>
-          <span class="domain-muted">{{ t(control.enabled ? 'devices.nodeEnabled' : 'devices.nodeDisabled') }}</span>
-        </div>
-        <button type="button" class="domain-button" :disabled="busy" data-testid="device-host-toggle" @click="changeNode(control)">
-          {{ t(control.enabled ? 'devices.stopNode' : 'devices.startNode') }}
-        </button>
-      </div>
-    </article>
-
-    <section v-if="enrollment && (enrollment.self || enrollment.endpoint || missingEndpoint) || canPair || canUseSsh || historicalEnrollments.length" class="sh-card domain-section device-footer-section">
-      <div v-if="enrollment && (enrollment.self || enrollment.endpoint || missingEndpoint)" class="domain-row domain-split device-hub-bar">
-        <div class="domain-stack">
-          <span class="domain-muted">{{ t(enrollment.self ? 'devices.hub' : 'devices.hubEndpoint') }}</span>
-          <div class="domain-row">
-            <strong v-if="enrollment.self">{{ enrollment.self.name }}</strong>
-            <span v-if="enrollment.endpoint" class="domain-muted domain-wrap">{{ enrollment.endpoint }}</span>
-          </div>
-          <p v-if="missingEndpoint" class="domain-muted">
-            {{ t(canManageHost ? 'devices.endpointMissing' : 'devices.enrollmentEndpointUnavailable') }}
-          </p>
-        </div>
-        <div class="domain-actions">
-          <RouterLink v-if="missingEndpoint && canManageHost" to="/settings#transport-security" class="domain-button">
-            {{ t('devices.openTransportSettings') }}
-          </RouterLink>
-          <RouterLink v-if="canPair || canUseSsh" to="/devices/access" class="domain-button">
-            {{ t(canUseSsh && canPair ? 'devices.moreActions' : canPair ? 'devices.transfers' : 'devices.openSsh') }}
-          </RouterLink>
-        </div>
-      </div>
-      <div v-else-if="canPair || canUseSsh" class="domain-row domain-split device-hub-bar">
-        <span class="domain-muted">{{ t('devices.moreSummary') }}</span>
-        <div class="domain-actions">
-          <RouterLink to="/devices/access" class="domain-button">
-            {{ t(canUseSsh && canPair ? 'devices.moreActions' : canPair ? 'devices.transfers' : 'devices.openSsh') }}
-          </RouterLink>
-        </div>
-      </div>
-
-      <details v-if="historicalEnrollments.length" class="device-history domain-details" data-testid="enrollment-history">
-        <summary>{{ t('devices.enrollmentHistory', { count: historicalEnrollments.length }) }}</summary>
-        <div class="device-history-list domain-stack">
-          <div v-for="device in historicalEnrollments" :key="device.deviceId" class="device-row device-row-history domain-stack">
-            <div class="domain-row domain-split">
-              <div class="domain-row">
-                <h3>{{ device.name }}</h3>
-                <span v-if="device.platform" class="domain-muted">{{ platformLabels[device.platform] ?? device.platform }}</span>
-              </div>
-              <div class="domain-row">
-                <span class="domain-badge">{{ t(device.configurationManaged ? 'devices.staticOwnership' : 'devices.personalOwnership') }}</span>
-                <span class="domain-badge" :data-tone="statusTone(effectiveEnrollmentStatus(device))">{{ t(statusLabels[effectiveEnrollmentStatus(device)]) }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </details>
     </section>
+
+    <details v-if="historicalEnrollments.length" class="device-history domain-details" data-testid="enrollment-history">
+      <summary>{{ t('devices.enrollmentHistory', { count: historicalEnrollments.length }) }}</summary>
+      <div class="wb-table-wrap device-history-list">
+        <table class="wb-table">
+          <tbody>
+            <tr v-for="device in historicalEnrollments" :key="device.deviceId" class="device-row-history">
+              <td>
+                <span class="wb-cell-title">{{ device.name }}</span>
+                <span v-if="device.platform" class="wb-cell-sub">{{ platformLabels[device.platform] ?? device.platform }}</span>
+              </td>
+              <td><span class="domain-badge">{{ t(device.configurationManaged ? 'devices.staticOwnership' : 'devices.personalOwnership') }}</span></td>
+              <td class="col-actions"><span class="domain-badge" :data-tone="statusTone(effectiveEnrollmentStatus(device))">{{ t(statusLabels[effectiveEnrollmentStatus(device)]) }}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
 
     <dialog
       ref="addDialog"
@@ -953,64 +968,8 @@ async function approveUpgrade(node: DeviceNode) {
 </template>
 
 <style scoped>
-.device-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.device-filter-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 4px 10px;
-  border: 1px solid var(--sh-border);
-  border-radius: 99px;
-  background: var(--sh-card);
-  color: var(--sh-text-2);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 550;
-  cursor: pointer;
-}
-.device-filter-chip:hover {
-  background: var(--sh-subtle);
-  color: var(--sh-text);
-}
-.device-filter-chip[aria-pressed='true'] {
-  background: var(--sh-brand-soft);
-  border-color: var(--sh-brand-border);
-  color: var(--sh-brand);
-}
 .device-total {
   font-size: 12px;
-}
-.device-row {
-  border: 1px solid var(--sh-border);
-  border-radius: 10px;
-  padding: 12px 14px;
-  background: var(--sh-card);
-}
-.device-row-head {
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.device-row-title {
-  gap: 4px;
-}
-.device-meta-row {
-  flex-wrap: wrap;
-  gap: 6px 14px;
-}
-.device-meta-row:empty {
-  display: none;
-}
-.device-footer-section {
-  gap: 12px;
-}
-.device-hub-bar {
-  flex-wrap: wrap;
-  gap: 12px;
 }
 .device-add-dialog {
   width: min(640px, calc(100vw - 32px));

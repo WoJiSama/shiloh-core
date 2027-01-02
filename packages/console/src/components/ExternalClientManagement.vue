@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef } from 'vue'
+import { X } from 'lucide-vue-next'
 import { publicError } from '../domains/resource'
 import { authState } from '../lib/api'
 import { confirmAction } from '../lib/confirmDialog'
@@ -122,67 +123,91 @@ function rotate(client: ExternalClient) {
       <p v-if="copyFeedback" class="domain-muted" role="status">{{ t(copyFeedback) }}</p>
     </article>
 
-    <article v-if="directory" class="sh-card domain-section">
-      <div class="domain-row domain-split">
-        <h2>{{ t('members.externalClients') }}</h2>
-        <button class="domain-button" type="button" :disabled="busy || loading || !!loadError || !canGrantTaskPermission('tasks.submit')" @click="edit('new')">
+    <section v-if="directory" class="domain-stack">
+      <div class="wb-section-head">
+        <h2 class="wb-section-title">{{ t('members.externalClients') }}</h2>
+        <button class="domain-button" data-tone="brand" type="button" :disabled="busy || loading || !!loadError || !canGrantTaskPermission('tasks.submit')" @click="edit('new')">
           {{ t('members.createClient') }}
         </button>
       </div>
-      <form v-if="editing" class="domain-stack" @submit.prevent="save">
-        <fieldset class="domain-stack management-fields" :disabled="busy || loading">
-          <legend>{{ t(editing === 'new' ? 'members.createClient' : 'members.editClient') }}</legend>
-          <label class="domain-field">{{ t('members.clientName') }}
-            <input v-model="form.name" class="domain-input" required maxlength="100" />
-          </label>
-          <label v-if="editing !== 'new'" class="management-check">
-            <input v-model="form.disabled" type="checkbox" />{{ t('members.disableClient') }}
-          </label>
-          <label class="domain-field">{{ t('members.defaultSubmitter') }}
-            <select v-model="form.defaultSubmitterUserId" class="domain-input" :required="!form.disabled" @change="updateSubmitter">
-              <option value="" :disabled="!form.disabled">{{ t(form.disabled ? 'members.noSubmitter' : 'members.selectMember') }}</option>
-              <option v-for="user in users" :key="user.userId" :value="user.userId" :disabled="!form.disabled && user.disabled">{{ user.username }}</option>
-            </select>
-          </label>
-          <label class="domain-field">{{ t('members.allowedBaselines') }}
-            <textarea v-model="form.baselineIds" class="domain-input" rows="3" :disabled="!form.defaultSubmitterUserId || !canChooseBaselines" />
-            <span class="domain-muted">{{ t('members.baselineHint') }}</span>
-          </label>
-          <fieldset class="management-options">
-            <legend>{{ t('members.businessPermissions') }}</legend>
-            <label v-for="permission in externalPermissions" :key="permission">
-              <input v-model="form.permissions" type="checkbox" :value="permission"
-                :disabled="permission === 'tasks.submit' || !canGrantTaskPermission(permission) ||
-                  (permission === 'tasks.read.own' && !canGrantOwnRead(form.defaultSubmitterUserId))" />
-              {{ t(taskPermissionLabels[permission]) }}
-            </label>
-          </fieldset>
-          <div class="domain-actions">
-            <button class="domain-button" type="submit" data-tone="brand" :disabled="!canSave">{{ t('common.save') }}</button>
-            <button class="domain-button" type="button" @click="clear">{{ t('common.cancel') }}</button>
-          </div>
-        </fieldset>
-      </form>
-      <p v-if="!directory.clients.length" class="domain-empty">{{ t('common.empty') }}</p>
-      <ul v-else class="management-list">
-        <li v-for="client in directory.clients" :key="client.clientId" class="management-row">
-          <div class="domain-stack">
-            <div class="domain-actions">
-              <strong class="domain-wrap">{{ client.name }}</strong>
-              <span class="domain-badge" :data-tone="client.disabled ? 'warn' : 'ok'">{{ t(client.disabled ? 'members.disabled' : 'members.active') }}</span>
-            </div>
-            <span class="domain-muted">{{ t('members.submitterSummary', { username: submitterName(client) }) }}</span>
-            <div class="domain-actions">
-              <span v-for="permission in client.permissions" :key="permission" class="domain-badge">{{ t(taskPermissionLabels[permission]) }}</span>
-            </div>
-          </div>
-          <div class="domain-actions">
-            <button class="domain-button" type="button" :disabled="busy || loading || !canChange(client)" @click="edit(client)">{{ t('members.editClient') }}</button>
-            <button class="domain-button" type="button" :disabled="busy || loading || client.disabled || !canChange(client)" @click="rotate(client)">{{ t('members.rotateClient') }}</button>
-          </div>
-        </li>
-      </ul>
-    </article>
+      <p v-if="!directory.clients.length" class="domain-empty-box">{{ t('common.empty') }}</p>
+      <div v-else class="wb-table-wrap">
+        <table class="wb-table">
+          <thead>
+            <tr>
+              <th>{{ t('members.clientName') }}</th>
+              <th>{{ t('members.businessPermissions') }}</th>
+              <th>{{ t('members.active') }}</th>
+              <th class="col-actions">{{ t('members.editClient') }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="client in directory.clients" :key="client.clientId">
+              <td>
+                <span class="wb-cell-title domain-wrap">{{ client.name }}</span>
+                <span class="wb-cell-sub">{{ t('members.submitterSummary', { username: submitterName(client) }) }}</span>
+              </td>
+              <td>
+                <div class="domain-actions">
+                  <span v-for="permission in client.permissions" :key="permission" class="domain-badge">{{ t(taskPermissionLabels[permission]) }}</span>
+                </div>
+              </td>
+              <td>
+                <span class="domain-badge" :data-tone="client.disabled ? 'warn' : 'ok'">{{ t(client.disabled ? 'members.disabled' : 'members.active') }}</span>
+              </td>
+              <td class="col-actions">
+                <button class="wb-ghost-btn" data-tone="brand" type="button" :disabled="busy || loading || !canChange(client)" @click="edit(client)">{{ t('members.editClient') }}</button>
+                <button class="wb-ghost-btn" type="button" :disabled="busy || loading || client.disabled || !canChange(client)" @click="rotate(client)">{{ t('members.rotateClient') }}</button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div v-if="editing" class="wb-drawer-backdrop" @click.self="clear">
+      <aside class="wb-drawer" role="dialog" :aria-label="t(editing === 'new' ? 'members.createClient' : 'members.editClient')">
+        <header class="wb-drawer-header">
+          <h2>{{ t(editing === 'new' ? 'members.createClient' : 'members.editClient') }}</h2>
+          <button type="button" class="wb-ghost-btn" :aria-label="t('common.cancel')" @click="clear"><X :size="16" /></button>
+        </header>
+        <div class="wb-drawer-body">
+          <form class="domain-stack" @submit.prevent="save">
+            <fieldset class="domain-stack management-fields" :disabled="busy || loading">
+              <label class="domain-field">{{ t('members.clientName') }}
+                <input v-model="form.name" class="domain-input" required maxlength="100" />
+              </label>
+              <label v-if="editing !== 'new'" class="management-check">
+                <input v-model="form.disabled" type="checkbox" />{{ t('members.disableClient') }}
+              </label>
+              <label class="domain-field">{{ t('members.defaultSubmitter') }}
+                <select v-model="form.defaultSubmitterUserId" class="domain-input" :required="!form.disabled" @change="updateSubmitter">
+                  <option value="" :disabled="!form.disabled">{{ t(form.disabled ? 'members.noSubmitter' : 'members.selectMember') }}</option>
+                  <option v-for="user in users" :key="user.userId" :value="user.userId" :disabled="!form.disabled && user.disabled">{{ user.username }}</option>
+                </select>
+              </label>
+              <label class="domain-field">{{ t('members.allowedBaselines') }}
+                <textarea v-model="form.baselineIds" class="domain-input" rows="3" :disabled="!form.defaultSubmitterUserId || !canChooseBaselines" />
+                <span class="domain-muted">{{ t('members.baselineHint') }}</span>
+              </label>
+              <fieldset class="management-options">
+                <legend>{{ t('members.businessPermissions') }}</legend>
+                <label v-for="permission in externalPermissions" :key="permission">
+                  <input v-model="form.permissions" type="checkbox" :value="permission"
+                    :disabled="permission === 'tasks.submit' || !canGrantTaskPermission(permission) ||
+                      (permission === 'tasks.read.own' && !canGrantOwnRead(form.defaultSubmitterUserId))" />
+                  {{ t(taskPermissionLabels[permission]) }}
+                </label>
+              </fieldset>
+              <div class="domain-actions">
+                <button class="domain-button" type="submit" data-tone="brand" :disabled="!canSave">{{ t('common.save') }}</button>
+                <button class="domain-button" type="button" @click="clear">{{ t('common.cancel') }}</button>
+              </div>
+            </fieldset>
+          </form>
+        </div>
+      </aside>
+    </div>
   </div>
 </template>
 

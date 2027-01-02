@@ -145,37 +145,64 @@ async function invoke() {
       <div class="domain-actions">
         <button class="domain-button" type="button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
         <RouterLink class="domain-button" to="/channels">{{ t('plugins.channels') }}</RouterLink>
+        <RouterLink v-if="canManageHost ?? true" class="domain-button" to="/plugins/extensions">{{ t('plugins.manage') }}</RouterLink>
       </div>
     </header>
     <p v-if="error || actionError" class="domain-error" role="alert">{{ publicError(locale, actionError ?? error) }}</p>
-    <nav v-if="enabledPlugins.length" class="domain-actions" :aria-label="t('plugins.dynamicSettings')">
-      <button class="domain-button" type="button" :aria-pressed="!activeTab" :data-tone="!activeTab ? 'brand' : undefined" @click="selectPlugin('')">{{ t('plugins.inventory') }}</button>
-      <button v-for="plugin in enabledPlugins" :key="plugin.id" class="domain-button" type="button" :aria-pressed="activeTab === plugin.id" :data-tone="activeTab === plugin.id ? 'brand' : undefined" @click="selectPlugin(plugin.id)">{{ pluginName(plugin.id) }}</button>
+    <nav v-if="enabledPlugins.length" class="wb-tabs" role="tablist" :aria-label="t('plugins.dynamicSettings')">
+      <button class="wb-tab" type="button" role="tab" :aria-selected="!activeTab" :aria-pressed="!activeTab" @click="selectPlugin('')">{{ t('plugins.inventory') }}</button>
+      <button v-for="plugin in enabledPlugins" :key="plugin.id" class="wb-tab" type="button" role="tab" :aria-selected="activeTab === plugin.id" :aria-pressed="activeTab === plugin.id" @click="selectPlugin(plugin.id)">{{ pluginName(plugin.id) }}</button>
     </nav>
-    <div :class="activePlugin ? 'domain-columns-even' : 'inventory'">
-      <article class="sh-card domain-section">
-        <h2 class="domain-row"><Puzzle :size="16" />{{ t('plugins.inventory') }}</h2>
+    <div :class="activePlugin ? 'wb-bento' : 'plugins-inventory-wrap'">
+      <article class="domain-stack">
+        <div class="wb-section-head">
+          <h2 class="wb-section-title"><Puzzle :size="15" />{{ t('plugins.inventory') }}</h2>
+          <span v-if="data?.plugins.length" class="domain-muted domain-numeric">{{ data.plugins.length }}</span>
+        </div>
         <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-        <p v-else-if="!data?.plugins.length" class="domain-empty">{{ t('common.empty') }}</p>
-        <div v-for="plugin in data?.plugins" :key="plugin.id" class="plugin-row domain-stack">
-          <div class="domain-row domain-split"><h3 class="domain-wrap">{{ pluginName(plugin.id) }}</h3><span class="domain-badge">{{ publicLabel(plugin.version, t('common.unknown')) }}</span></div>
-          <p class="domain-muted">{{ t(labelFor(plugin.kind)) }}</p>
-          <div v-if="canManageHost" class="domain-row domain-split">
-            <span>{{ t(isEnabled(plugin) ? 'plugins.enabled' : 'plugins.disabled') }}</span>
-            <button class="domain-button" type="button" data-testid="plugin-enable-toggle" :disabled="busy" @click="changePlugin(plugin)">
-              {{ t(isEnabled(plugin) ? 'plugins.disable' : 'plugins.enable') }}
-            </button>
+        <p v-else-if="!data?.plugins.length" class="domain-empty-box">{{ t('common.empty') }}</p>
+        <div v-else class="wb-card-grid">
+          <div v-for="plugin in data.plugins" :key="plugin.id" class="wb-tile plugin-row" :class="{ 'is-active': activeTab === plugin.id }">
+            <div class="wb-tile-head">
+              <div class="wb-tile-title">
+                <span class="wb-dot" :data-tone="isEnabled(plugin) ? 'ok' : undefined" aria-hidden="true" />
+                <h3 class="domain-wrap">{{ pluginName(plugin.id) }}</h3>
+              </div>
+              <span class="domain-badge">{{ publicLabel(plugin.version, t('common.unknown')) }}</span>
+            </div>
+            <p class="domain-muted">{{ t(labelFor(plugin.kind)) }}</p>
+            <div class="domain-actions">
+              <span v-for="item in plugin.capabilities" :key="item" class="domain-badge">{{ capabilityName(item) }}</span>
+            </div>
+            <div v-if="canManageHost" class="wb-tile-foot">
+              <span class="domain-muted">{{ t(isEnabled(plugin) ? 'plugins.enabled' : 'plugins.disabled') }}</span>
+              <button
+                class="wb-ghost-btn"
+                :data-tone="isEnabled(plugin) ? undefined : 'brand'"
+                type="button"
+                data-testid="plugin-enable-toggle"
+                :disabled="busy"
+                @click="changePlugin(plugin)"
+              >
+                {{ t(isEnabled(plugin) ? 'plugins.disable' : 'plugins.enable') }}
+              </button>
+            </div>
           </div>
-          <div class="domain-actions"><span v-for="item in plugin.capabilities" :key="item" class="domain-badge">{{ capabilityName(item) }}</span></div>
         </div>
       </article>
-      <article v-if="activePlugin" class="sh-card domain-section">
-        <h2 class="domain-row"><Package :size="16" />{{ pluginName(activePlugin.id) }}</h2>
-        <p class="domain-muted">{{ t(labelFor(activePlugin.kind)) }} · {{ publicLabel(activePlugin.version, t('common.unknown')) }}</p>
-        <button v-if="activePage" class="domain-button" type="button" data-testid="plugin-page-pin" :aria-pressed="activePage.pinned" :disabled="busy" @click="pin(activePage)">
-          <PinOff v-if="activePage.pinned" :size="15" /><Pin v-else :size="15" />{{ t(activePage.pinned ? 'workbench.unpin' : 'workbench.pin') }}
-        </button>
-        <RouterLink v-if="settingsLink" class="domain-button" :to="settingsLink">{{ t('plugins.dynamicSettings') }}</RouterLink>
+
+      <article v-if="activePlugin" class="sh-card domain-section plugin-detail-card">
+        <div class="domain-row domain-split">
+          <h2 class="domain-row"><Package :size="16" />{{ pluginName(activePlugin.id) }}</h2>
+          <span class="domain-badge">{{ publicLabel(activePlugin.version, t('common.unknown')) }}</span>
+        </div>
+        <p class="domain-muted">{{ t(labelFor(activePlugin.kind)) }}</p>
+        <div v-if="activePage || settingsLink" class="domain-actions">
+          <button v-if="activePage" class="domain-button" type="button" data-testid="plugin-page-pin" :aria-pressed="activePage.pinned" :disabled="busy" @click="pin(activePage)">
+            <PinOff v-if="activePage.pinned" :size="14" /><Pin v-else :size="14" />{{ t(activePage.pinned ? 'workbench.unpin' : 'workbench.pin') }}
+          </button>
+          <RouterLink v-if="settingsLink" class="domain-button" :to="settingsLink">{{ t('plugins.dynamicSettings') }}</RouterLink>
+        </div>
         <p v-if="!pluginPacks.length && !settingsLink" class="domain-empty">{{ t('plugins.readOnly') }}</p>
         <template v-if="pluginPacks.length">
           <label class="domain-field">{{ t('plugins.actions') }}
@@ -194,23 +221,21 @@ async function invoke() {
             </label>
             <div><button class="domain-button" data-tone="brand" type="submit" :disabled="busy || !canRun">{{ t('plugins.invoke') }}</button></div>
           </form>
-          <div v-if="result" class="plugin-row domain-stack" role="status">
+          <div v-if="result" class="plugin-output domain-stack" role="status">
             <h3>{{ t('plugins.output') }}</h3>
-            <p>{{ t(taskStatus(result.status)) }} · {{ result.taskId }}</p>
+            <p class="domain-muted">{{ t(taskStatus(result.status)) }} · {{ result.taskId }}</p>
             <RawContent v-if="result.output !== undefined" :text="JSON.stringify(result.output, null, 2)" />
           </div>
         </template>
       </article>
     </div>
-    <div v-if="canManageHost ?? true" class="domain-actions">
-      <RouterLink class="domain-button" to="/plugins/extensions">{{ t('plugins.manage') }}</RouterLink>
-    </div>
   </section>
 </template>
 
 <style scoped>
-.inventory .domain-section { grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); }
-.inventory h2 { grid-column: 1 / -1; }
+.plugins-inventory-wrap { min-width: 0; }
+.plugin-row.is-active { border-color: var(--sh-brand-border); background: color-mix(in srgb, var(--sh-brand-soft) 35%, var(--sh-card)); }
 .plugin-row .domain-badge { min-width: 0; overflow-wrap: anywhere; }
-.plugin-row { border: 1px solid var(--sh-border); border-radius: 8px; padding: 10px; }
+.plugin-detail-card { position: sticky; top: calc(var(--topbar-h, 48px) + 16px); }
+.plugin-output { padding: 10px 12px; border: 1px solid var(--sh-border); border-radius: 8px; background: var(--sh-subtle); }
 </style>
