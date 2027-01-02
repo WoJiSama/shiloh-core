@@ -5,6 +5,7 @@ import { AgentConsoleError } from '../../../packages/core/contracts/agentConsole
 import type { AuthorizationContext } from '../../../packages/core/contracts/authorization.js'
 import type { PetAction, PetReply, PetState } from '../../../packages/core/contracts/deviceProtocolV2.js'
 import type { WorkflowClaim, WorkflowCompletion } from '../../../packages/core/contracts/workflows.js'
+import { pairedDeviceStore } from '../../../packages/core/storage-sql/execution/infrastructure/deviceEnrollment.js'
 import { createSqlExecutionStore, transactionExecutions } from '../../../packages/core/storage-sql/execution/infrastructure/execution.js'
 import type { DataScope, SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import { hasCapability, ScopedDocuments } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
@@ -28,6 +29,14 @@ type DeviceConfiguration = WorkflowDevicePolicy | (Omit<WorkflowDevicePolicy, 't
 type DevicePermission = 'read' | 'execute' | 'administer'
 type PetHandler = (deviceId: string, action: PetAction) => Promise<PetReply>
 type SelfNode = { deviceId: string; name: string; kind: 'HubSelfNode'; environment: 'container' | 'process' }
+type DeviceCliInventory = {
+  hostEnabled: boolean
+  profiles: {
+    source: 'static-device' | 'paired-device'; deviceId: string; deviceLabel: string
+    adapter: 'codex' | 'agy' | 'dsh'; workspaceId: string; profileId: string; pin: string
+    enabled: boolean; online: boolean | null; busy: boolean | null; workflowReady: boolean | null
+  }[]
+}
 function devices(filename: string | undefined): DeviceConfiguration[] {
   if (!filename) return []
   if (!path.isAbsolute(filename)) throw new Error('Workflow device configuration must be an absolute local path')
@@ -243,8 +252,41 @@ export function createPlatformDevices(options: {
         hasCapability(actor, 'host.manage'))
     const status = () => bridge.status().filter(device => !actor || allows(device.deviceId, 'read'))
     const transferAllowed = (deviceId: string) => privateAllowed(deviceId) && privateDesktop(deviceId)
+    async function inventoryPolicy(tx: SqlExecutor): Promise<DeviceCliInventory> {
+      if (!inScope() || options.signal.aborted) return { hostEnabled: false, profiles: [] }
+      const controls = await documents.read<string[]>('device-controls', 'disabled', tx)
+      const disabled = new Set(controls?.value)
+      const hasPairedProfiles = profiles.some(policy => 'enrolled' in policy && privateAllowed(policy.deviceId))
+      const approved = new Set(hasPairedProfiles ? (await pairedDeviceStore(db, subject).list(tx))
+        .filter(device => device.status === 'approved' && !device.preauthorized).map(device => device.deviceId) : [])
+      const observed = new Map(status().map(device => [device.deviceId, device]))
+      const items: DeviceCliInventory['profiles'] = []
+      for (const policy of profiles) {
+        const { deviceId } = policy
+        const paired = 'enrolled' in policy
+        if (!allows(deviceId, 'read') || !allows(deviceId, 'execute') ||
+            paired && (!approved.has(deviceId) || statusDevices.has(deviceId))) continue
+        const state = observed.get(deviceId)
+        const active = enabled(deviceId) && !disabled.has(deviceId)
+        for (const profile of policy.workspaces) {
+          // A worktree or child grant is specific to its original run.
+          if (profile.allowWrite || profile.runId || profile.childId || profile.worktreeId) continue
+          items.push({
+            source: paired ? 'paired-device' : 'static-device', deviceId,
+            deviceLabel: metadata.get(deviceId)?.name ?? deviceId,
+            adapter: profile.adapter, workspaceId: profile.workspaceId, profileId: profile.profileId,
+            pin: createHash('sha256').update(JSON.stringify([deviceId, profile.workspaceId, profile.profileId,
+              profile.adapter, profile.sessionId])).digest('hex'),
+            enabled: active, online: state?.online ?? null, busy: state?.online ? state.busy : null,
+            workflowReady: state?.workflowReady ?? null,
+          })
+        }
+      }
+      return { hostEnabled: hostEnabled() && (selfId === undefined || !disabled.has(selfId)), profiles: items }
+    }
     return {
       allows,
+      inventoryPolicy,
       controls: () => [...staticIds, ...(selfId === undefined ? [] : [selfId])].filter(canAdminister)
         .map(deviceId => ({ deviceId, enabled: enabled(deviceId) })),
       setStaticEnabled(deviceId: string, active: boolean, assertCurrent: (tx: SqlExecutor) => Promise<void>) {

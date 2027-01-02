@@ -179,6 +179,7 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
   cliBriefing?: (req:http.IncomingMessage, body:Record<string, AgentConsoleJson>) => AgentConsoleJson | Promise<AgentConsoleJson>
   secureBriefing?: (req:http.IncomingMessage) => boolean
   secureNodeRead?: (req: http.IncomingMessage) => boolean
+  modelProxyHost?: () => string | undefined
   channelActions?: Pick<ReturnType<typeof import('./channelApprovalActions.js').createChannelApprovalActions>,'receive'>
   automation?: ReturnType<typeof import('./standaloneAutomation.js').createStandaloneAutomation>
   consoleTransfers?: (principal:AgentConsolePrincipal,guard:AgentConsoleGuard)=>Promise<Pick<ReturnType<typeof import('./standaloneTransfers.js').createStandaloneTransfers>,'handle'>>
@@ -578,8 +579,22 @@ export function createStandaloneAgentConsole(options: AgentConsolePorts & {
           body = (business ? taskBody : jsonBody)(input, req.headers['content-type'] ?? '')
           if (business && (exposesCredential(JSON.stringify(body), credentials) || exposesCredential(idempotency?.[0] ?? '', credentials))) return fail('validation_error')
         }
-        finally { if (service.operation === 'nodes.action') input.fill(0) }
+        finally { if (service.operation === 'nodes.action' || service.operation === 'platform.accounts.update') input.fill(0) }
       }
+    }
+    if (service.operation === 'platform.accounts.update' && body.action === 'slot-save') {
+      // The general opt-in for insecure device HTTP does not authorize transporting model keys.
+      const direct = (req.socket as import('node:tls').TLSSocket).encrypted === true
+      const proxied = !!req.headers.host && req.headers.host === options.modelProxyHost?.() &&
+        req.headers['x-forwarded-proto'] === 'https' && options.secureNodeRead?.(req)
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1']
+      const loopback = local.includes(req.socket.localAddress ?? '') && local.includes(req.socket.remoteAddress ?? '') &&
+        /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/iu.test(req.headers.host ?? '') &&
+        !Object.keys(req.headers).some(key => key === 'via' || key === 'forwarded' || key.startsWith('x-forwarded-'))
+      const scheme = direct || proxied ? 'https://' : 'http://'
+      if (principal.via !== 'session' || credentials.token || req.headers.authorization || !direct && !proxied && !loopback ||
+        req.headers.origin !== undefined && req.headers.origin !== scheme + req.headers.host ||
+        req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') return fail('forbidden')
     }
     let binding: AgentBindingSnapshot | undefined
     if (service.scope === 'conversation') {

@@ -18,7 +18,8 @@ type DraftDocument = {
 
 /** The model can propose text and ordering, never devices, shell capabilities or permissions. */
 export function createDrafts(engine:Pick<WorkflowEngine,'get'|'save'|'trigger'>,
-  models:Pick<Awaited<ReturnType<typeof openPlatformModels>>,'allowsText'|'endpointRefs'|'privateChannels'|'chat'>,
+  models:Pick<Awaited<ReturnType<typeof openPlatformModels>>,'allowsText'|'endpointRefs'|'privateChannels'|'chat'> &
+    Partial<Pick<Awaited<ReturnType<typeof openPlatformModels>>, 'hasChatEndpoint'>>,
   policy:Pick<ReturnType<typeof platformPolicy>,'read'>,documents:ScopedDocuments,schedule:(id:string)=>void) {
   return async function draft(actor:AuthorizationContext,input:unknown) {
     const {prompt,projectId,requestId=randomUUID()}=record(input,['prompt','projectId','requestId'])
@@ -31,7 +32,7 @@ export function createDrafts(engine:Pick<WorkflowEngine,'get'|'save'|'trigger'>,
     let old=await documents.read<DraftDocument>('lane_draft',draftId)
     if(old && old.value.fingerprint!==fingerprint) throw new WorkflowError('conflict')
     const before=await policy.read()
-    const needsModel=(!old || old.value.state==='retryable') && (models.endpointRefs.some(ref=>ref.startsWith('config:model:')) ||
+    const needsModel=(!old || old.value.state==='retryable') && ((models.hasChatEndpoint?.() ?? models.endpointRefs.some(ref=>ref.startsWith('config:model:'))) ||
       (await models.privateChannels?.())?.some(row=>row.enabled))
     actor.signal.throwIfAborted()
     let revision=old?.revision

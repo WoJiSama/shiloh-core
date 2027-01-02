@@ -1,4 +1,6 @@
 import { hasCapability } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { requireHost } from '../../../packages/core/storage-sql/execution/infrastructure/platformHost.js'
+import type { SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import { chatFiles } from './platformAttachments.js'
 import { AGENT_CONSOLE_SERVICES, AgentConsoleError, type AgentConsoleContext, type AgentConsoleJson, type AgentConsoleRequest,
   type AgentConsoleResponse, type AgentConsoleService } from '../../../packages/core/contracts/agentConsole.js'
@@ -19,6 +21,8 @@ const max = Number.MAX_SAFE_INTEGER
 const invalid = () => new AgentConsoleError('invalid_request')
 const forbidden = () => new AgentConsoleError('forbidden')
 const notFound = () => new AgentConsoleError('not_found')
+const managedActions = new Set(['slot-save','slot-delete','slot-test','add-cli-channel','remove-cli-channel','toggle-channel','channel-route'])
+const managedId = (id: string) => /^(?:shared|cli)-v1:/u.test(id)
 const identifier = (value: unknown) => { id(value); return value }
 const number = (value: unknown, minimum = 0, maximum = max) => { integer(value, minimum, maximum); return value }
 const format = (value: unknown) => { if (value === 'yaml' || value === 'json') return value; throw invalid() }
@@ -62,9 +66,17 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
           guard.ensureCurrent()
           const token = guard.principal.via === 'token'
           if (token && operation !== 'workflows.trigger' && operation !== 'workflows.run') throw forbidden()
+          const actor = await hub.auth.authenticatedOwner(token ? 'mcp' : 'console', guard.principal.id, guard.signal)
+          guard.ensureCurrent()
           if (method === 'POST') {
             const data = request.body
             if (operation === 'platform.accounts.update' && data && typeof data === 'object' &&
+                'action' in data && typeof data.action === 'string' && managedActions.has(data.action)) {
+              if (!hub.sharedModels || actor.role !== 'owner' || guard.principal.via !== 'session') throw forbidden()
+              // Only the write-only field can contain a re-entered credential.
+              const {apiKey: _key, ...metadata} = data as Record<string, unknown>
+              if (!hub.models.allowsText(JSON.stringify(data.action === 'slot-save' ? metadata : data))) throw invalid()
+            } else if (operation === 'platform.accounts.update' && data && typeof data === 'object' &&
                 'action' in data && data.action === 'private-save') {
               // A key may legitimately be re-entered. Metadata must remain safe for this user.
               const {apiKey, ...metadata} = data
@@ -72,8 +84,6 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
                   typeof apiKey==='string' && !hub.models.allowsPublicText(apiKey)) throw invalid()
             } else if (!hub.models.allowsText(JSON.stringify(data))) throw invalid()
           }
-          const actor = await hub.auth.authenticatedOwner(token ? 'mcp' : 'console', guard.principal.id, guard.signal)
-          guard.ensureCurrent()
           const response = await run(request, actor, guard)
           guard.ensureCurrent()
           if (response.kind === 'json' && !hub.models.allowsText(JSON.stringify(response.value))) throw forbidden()
@@ -279,31 +289,65 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       record(request.query, [])
       await permit(actor, guard, 'read', 'account', 'pool')
       const now = Date.now()
-      const [{ channels, keys }, hourly, dailyBudgets] = await Promise.all([hub.pool.snapshot(hub.auth.rootScope),
+      const managed = actor.role === 'owner' ? await hub.sharedModels?.snapshot(hub.models) : undefined
+      const [{ channels, keys }, hourly, dailyBudgets] = await Promise.all([managed ?? hub.pool.snapshot(hub.auth.rootScope),
         hub.budgets.hourly(actor, Math.max(0, now - 7 * 86_400_000), now + 1), hub.models.dailyBudgets()])
       const readiness = await hub.models.chatReadiness({ channels, keys }, dailyBudgets)
       const metadata={canManagePublic:actor.role==='owner',canRoutePublic:hasCapability(actor,'host.manage'),
         canUsePrivate:hasCapability(actor,'personal.models'),privateChannels:await hub.models.privateChannels?.()??[],dailyBudgets,
         ...readiness,
-        hourly:hourly.map(({units,calls,...row})=>({...row,usedUnits:units,callCount:calls}))}
+        hourly:hourly.map(({units,calls,...row})=>({...row,
+          ...(managedId(row.accountId) && row.model === ownerChatAlias ? { model: 'model' } : {}),
+          usedUnits:units,callCount:calls}))}
       if (actor.role!=='owner') return json({...metadata,keys:[],endpointRefs:[],
         channels:channels.filter(channel=>channel.track==='api').map(channel=>({
           channelId:channel.channelId,track:'api',enabled:channel.enabled,provider:channel.provider,
-          priority:channel.priority,weight:channel.weight,aliases:{model:channel.aliases.model}
+          priority:channel.priority,weight:channel.weight,aliases:{model:channel.aliases.model},
+          ...(managedId(channel.channelId) ? {canRoute:false} : {})
         }))})
+      const cli = await hub.cliInventory?.snapshot()
+      guard.ensureCurrent()
       return json({...metadata,
+        ...(managed ? { management: { sharedSlots:true, cliInventory:!!cli, cliChannels:!!cli },
+          slotCapabilities: managed.slotCapabilities, cliInventory:cli?.cliInventory, cliHostStatus:cli?.cliHostStatus } : {}),
         endpointRefs: hub.models.endpointRefs,
-        channels: channels.map(channel => {
+        channels: [...channels.filter(channel => channel.track !== 'cli' || !managedId(channel.channelId)).map(channel => {
           if (channel.track === 'cli') return channel
           const { endpointRef: _endpointRef, aliases, ...row } = channel
-          return { ...row, aliases: Object.fromEntries(Object.entries(aliases).filter(([alias]) => alias !== ownerChatAlias)) }
-        }),
+          return { ...row, ...managed?.describe(channel),
+            aliases: Object.fromEntries(Object.entries(aliases).filter(([alias]) => alias !== ownerChatAlias)) }
+        }), ...(cli?.channels ?? [])],
         keys: keys.map(({ channelId, keyId, state, reason, changedMs, cooldownUntil, latencyMs }) =>
           ({ channelId, keyId, state, reason, changedMs, cooldownUntil, latencyMs })),
       })
     }),
     service('POST', '/api/platform/accounts', 'platform.accounts.update', async (request, actor, guard) => {
       const action=request.body && typeof request.body==='object' && 'action' in request.body ? request.body.action : undefined
+      if (typeof action === 'string' && managedActions.has(action)) {
+        if (actor.role !== 'owner' || !hub.sharedModels || guard.principal.via !== 'session') throw forbidden()
+        record(request.query, [])
+        await permit(actor, guard, 'administer', 'account', 'pool')
+        const authorize = async (tx: SqlExecutor) => {
+          guard.ensureCurrent()
+          try { await hub.auth.assertCurrent(tx, actor) } catch { throw forbidden() }
+          try { await requireHost(tx, hub.auth.rootScope, hub.hostFence, Date.now()) }
+          catch { throw new AgentConsoleError('conflict') }
+          guard.ensureCurrent()
+        }
+        const id = (request.body as Record<string, unknown>).channelId
+        const cli = action === 'add-cli-channel' || action === 'remove-cli-channel' ||
+          (action === 'channel-route' || action === 'toggle-channel') && typeof id === 'string' && id.startsWith('cli-v1:')
+        try {
+          if (cli) {
+            if (!hub.cliInventory) throw forbidden()
+            return json(await hub.cliInventory.change(request.body, authorize))
+          }
+          return json(await hub.sharedModels.change(request.body, actor.actorUserId, hub.models, authorize, guard.signal))
+        } catch (error) {
+          if (error instanceof Error && error.message === 'Concurrent document change') throw new AgentConsoleError('conflict')
+          throw error
+        }
+      }
       if (action==='private-save'||action==='private-delete'||action==='private-test') {
         if (!hasCapability(actor,'personal.models')) throw forbidden()
         try {
@@ -324,6 +368,7 @@ export function platformServices(hub: PlatformHub, options: { conversation?: boo
       const body = record(request.body, ['action', 'channelId', 'keyId', 'priority', 'weight', 'aliases',
         'provider', 'endpointRef', 'credentialRef', 'enabled'])
       const channelId = identifier(body.channelId)
+      if (managedId(channelId)) throw forbidden()
       await permit(actor, guard, 'administer', 'account', channelId)
       if (body.action === 'add-channel') {
         record(body, ['action', 'channelId', 'provider', 'endpointRef', 'priority', 'weight', 'aliases', 'enabled'])

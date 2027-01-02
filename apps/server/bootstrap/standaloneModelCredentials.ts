@@ -91,3 +91,20 @@ export function openPrivateModelKey(binding: PrivateBinding, sealed: unknown): s
   if (typeof sealed !== 'string' || !/^v1\.[A-Za-z0-9_-]{39,10960}$/u.test(sealed)) return
   try { return unseal(binding.directory, privateContext(binding), sealed.slice(3)) } catch { return }
 }
+
+interface SharedBinding extends PrivateBinding { slot: string }
+
+function sharedContext(binding: SharedBinding) {
+  return Buffer.from(JSON.stringify([
+    'shiloh-shared-model-v1', binding.instance, binding.tenantId, binding.ownerUserId, binding.channelId, binding.slot, binding.baseUrl,
+  ]))
+}
+
+export function sealSharedModelKey(binding: SharedBinding, key: string) {
+  return 'v1.' + seal(binding.directory, sharedContext(binding), key)
+}
+
+export function openSharedModelKey(binding: SharedBinding, sealed: unknown): string | undefined {
+  if (typeof sealed !== 'string' || !/^v1\.[A-Za-z0-9_-]{39,10960}$/u.test(sealed)) return
+  try { return unseal(binding.directory, sharedContext(binding), sealed.slice(3)) } catch { return }
+}

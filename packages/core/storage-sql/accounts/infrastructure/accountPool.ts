@@ -34,6 +34,15 @@ export class AccountPoolRepository {
   constructor(readonly db: SqlDatabase) {}
 
   async saveChannel(scope: DataScope, input: AccountChannel, createOnly=false) {
+    return this.db.transaction(async tx => {
+      await lockScope(tx, scope)
+      await this.saveChannelIn(tx, scope, input, createOnly)
+    })
+  }
+
+  // The *In operations run in the caller's transaction after lockScope(tx, scope).
+  // This also serializes multi-table snapshots under PostgreSQL READ COMMITTED.
+  async saveChannelIn(tx: SqlExecutor, scope: DataScope, input: AccountChannel, createOnly=false) {
     checkId(input.channelId)
     checkId(input.provider)
     checkUnits(input.priority)
@@ -54,15 +63,12 @@ export class AccountPoolRepository {
       checkId(input.profileId)
       config = { deviceId: input.deviceId, profileId: input.profileId }
     } else throw new RangeError('Invalid account track')
-    await this.db.transaction(async tx => {
-      await lockScope(tx, scope)
-      const existing = await this.readChannel(tx, scope, input.channelId)
-      if (existing && createOnly) throw new Error('Account channel already exists')
-      if (existing && existing.track_id !== input.track) throw new Error('Account channel track is immutable')
-      await put(tx, 'account_pool_channels', scope, { channel_id: input.channelId }, {
-        track_id: input.track, provider_id: input.provider, route_config: JSON.stringify(config),
-        priority_no: input.priority, route_weight: input.weight, enabled_flag: input.enabled ? 1 : 0,
-      })
+    const existing = await this.readChannel(tx, scope, input.channelId)
+    if (existing && createOnly) throw new Error('Account channel already exists')
+    if (existing && existing.track_id !== input.track) throw new Error('Account channel track is immutable')
+    await put(tx, 'account_pool_channels', scope, { channel_id: input.channelId }, {
+      track_id: input.track, provider_id: input.provider, route_config: JSON.stringify(config),
+      priority_no: input.priority, route_weight: input.weight, enabled_flag: input.enabled ? 1 : 0,
     })
   }
 
@@ -77,19 +83,38 @@ export class AccountPoolRepository {
   }
 
   async saveKey(scope: DataScope, channelId: string, keyId: string, credentialRef: string, nowMs: number) {
+    return this.db.transaction(async tx => {
+      await lockScope(tx, scope)
+      await this.saveKeyIn(tx, scope, channelId, keyId, credentialRef, nowMs)
+    })
+  }
+
+  async saveKeyIn(tx: SqlExecutor, scope: DataScope, channelId: string, keyId: string, credentialRef: string, nowMs: number) {
     for (const id of [channelId, keyId, credentialRef]) checkId(id)
     checkUnits(nowMs)
-    await this.db.transaction(async tx => {
-      await lockScope(tx, scope)
-      if ((await this.readChannel(tx, scope, channelId))?.track_id !== 'api') throw new Error('API channel required')
-      const existing = await this.readKey(tx, scope, channelId, keyId)
-      if (existing?.credential_ref === credentialRef) return
-      await put(tx, 'account_pool_keys', scope, { channel_id: channelId, credential_id: keyId }, {
-        credential_ref: credentialRef, state_code: existing?.state_code === 'manual' ? 'manual' : 'active',
-        failure_code: '', changed_ms: nowMs, cooldown_ms: 0, probe_latency_ms: 0, probe_until_ms: 0,
-        revision_no: Number(existing?.revision_no ?? 0) + 1,
-      })
+    if ((await this.readChannel(tx, scope, channelId))?.track_id !== 'api') throw new Error('API channel required')
+    const existing = await this.readKey(tx, scope, channelId, keyId)
+    if (existing?.credential_ref === credentialRef) return
+    await put(tx, 'account_pool_keys', scope, { channel_id: channelId, credential_id: keyId }, {
+      credential_ref: credentialRef, state_code: existing?.state_code === 'manual' ? 'manual' : 'active',
+      failure_code: '', changed_ms: nowMs, cooldown_ms: 0, probe_latency_ms: 0, probe_until_ms: 0,
+      revision_no: Number(existing?.revision_no ?? 0) + 1,
     })
+  }
+
+  async invalidateProbeIn(tx: SqlExecutor, scope: DataScope, channelId: string, keyId: string) {
+    await tx.execute('UPDATE account_pool_keys SET probe_until_ms=0,revision_no=revision_no+1,actor_user_id=? WHERE ' +
+      scopeFilter + ' AND channel_id=? AND credential_id=?', [scope.actorUserId, ...scopeKey(scope), channelId, keyId])
+  }
+
+  async deleteChannelIn(tx: SqlExecutor, scope: DataScope, channelId: string, track: AccountChannel['track']) {
+    checkId(channelId)
+    const existing = await this.readChannel(tx, scope, channelId)
+    if (!existing || existing.track_id !== track) throw new Error('Account channel mismatch')
+    const values = [...scopeKey(scope), channelId]
+    // Usage, reservations and alerts have independent lifetimes.
+    await tx.execute('DELETE FROM account_pool_keys WHERE ' + scopeFilter + ' AND channel_id=?', values)
+    await tx.execute('DELETE FROM account_pool_channels WHERE ' + scopeFilter + ' AND channel_id=?', values)
   }
 
   async setKeyEnabled(scope: DataScope, channelId: string, keyId: string, enabled: boolean, nowMs: number) {
@@ -112,14 +137,17 @@ export class AccountPoolRepository {
 
   async snapshot(scope: DataScope) {
     return this.db.transaction(async tx => {
-      // A single scoped snapshot also works under PostgreSQL READ COMMITTED.
       await lockScope(tx, scope)
-      const channels = await tx.query<ChannelRow>('SELECT * FROM account_pool_channels WHERE ' + scopeFilter + ' ORDER BY channel_id' +
-        tx.forUpdate, scopeKey(scope))
-      const keys = await tx.query<KeyRow>('SELECT * FROM account_pool_keys WHERE ' + scopeFilter + ' ORDER BY channel_id,credential_id' +
-        tx.forUpdate, scopeKey(scope))
-      return { channels: channels.map(channel), keys: keys.map(key) }
+      return this.snapshotIn(tx, scope)
     })
+  }
+
+  async snapshotIn(tx: SqlExecutor, scope: DataScope) {
+    const channels = await tx.query<ChannelRow>('SELECT * FROM account_pool_channels WHERE ' + scopeFilter + ' ORDER BY channel_id' +
+      tx.forUpdate, scopeKey(scope))
+    const keys = await tx.query<KeyRow>('SELECT * FROM account_pool_keys WHERE ' + scopeFilter + ' ORDER BY channel_id,credential_id' +
+      tx.forUpdate, scopeKey(scope))
+    return { channels: channels.map(channel), keys: keys.map(key) }
   }
 
   private async applyFailure(tx: SqlExecutor, scope: DataScope, row: KeyRow, failure: KeyFailure, nowMs: number,
@@ -152,34 +180,46 @@ export class AccountPoolRepository {
   }
 
   async claimProbe(scope: DataScope, channelId: string, keyId: string, nowMs: number, timeoutMs: number, force = false) {
+    return this.db.transaction(async tx => {
+      await lockScope(tx, scope)
+      return this.claimProbeIn(tx, scope, channelId, keyId, nowMs, timeoutMs, force)
+    })
+  }
+
+  async claimProbeIn(tx: SqlExecutor, scope: DataScope, channelId: string, keyId: string, nowMs: number, timeoutMs: number,
+    force = false, inspectDisabled = false) {
     checkUnits(nowMs)
     checkUnits(timeoutMs, 1)
     checkUnits(nowMs + timeoutMs)
-    return this.db.transaction(async tx => {
-      await lockScope(tx, scope)
-      const row = await this.readKey(tx, scope, channelId, keyId)
-      const parent = await this.readChannel(tx, scope, channelId)
-      if (!row || !parent || Number(parent.enabled_flag) !== 1 || row.state_code === 'manual' ||
-          Number(row.probe_until_ms) > nowMs ||
-          (!force && (row.state_code !== 'disabled' || Number(row.cooldown_ms) > nowMs))) return
-      await tx.execute('UPDATE account_pool_keys SET probe_until_ms=?,revision_no=revision_no+1,actor_user_id=? WHERE ' +
-        scopeFilter + ' AND channel_id=? AND credential_id=?', [nowMs + timeoutMs, scope.actorUserId, ...scopeKey(scope), channelId, keyId])
-      return { channel: channel(parent), key: { ...key(row), revision: Number(row.revision_no) + 1 } }
-    })
+    const row = await this.readKey(tx, scope, channelId, keyId)
+    const parent = await this.readChannel(tx, scope, channelId)
+    if (!row || !parent || (!inspectDisabled && Number(parent.enabled_flag) !== 1) || row.state_code === 'manual' ||
+        Number(row.probe_until_ms) > nowMs ||
+        (!force && (row.state_code !== 'disabled' || Number(row.cooldown_ms) > nowMs))) return
+    await tx.execute('UPDATE account_pool_keys SET probe_until_ms=?,revision_no=revision_no+1,actor_user_id=? WHERE ' +
+      scopeFilter + ' AND channel_id=? AND credential_id=?', [nowMs + timeoutMs, scope.actorUserId, ...scopeKey(scope), channelId, keyId])
+    return { channel: channel(parent), key: { ...key(row), revision: Number(row.revision_no) + 1 } }
   }
 
   async finishProbe(scope: DataScope, candidate: AccountKey, nowMs: number, latencyMs: number,
     failure: KeyFailure | undefined, cooldownMs: number) {
+    return this.db.transaction(async tx => {
+      await lockScope(tx, scope)
+      await this.finishProbeIn(tx, scope, candidate, nowMs, latencyMs, failure, cooldownMs)
+    })
+  }
+
+  async finishProbeIn(tx: SqlExecutor, scope: DataScope, candidate: AccountKey, nowMs: number, latencyMs: number,
+    failure: KeyFailure | undefined, cooldownMs: number, inspectOnly = false) {
     checkUnits(nowMs)
     checkUnits(latencyMs)
     checkUnits(cooldownMs, 1)
-    await this.db.transaction(async tx => {
-      await lockScope(tx, scope)
-      const row = await this.readKey(tx, scope, candidate.channelId, candidate.keyId)
-      if (!row || Number(row.revision_no) !== candidate.revision || row.state_code === 'manual') return
-      if (failure) await this.applyFailure(tx, scope, row, failure, nowMs, cooldownMs, latencyMs)
-      else await this.updateKey(tx, scope, row, 'active', '', nowMs, 0, latencyMs)
-    })
+    const row = await this.readKey(tx, scope, candidate.channelId, candidate.keyId)
+    if (!row || Number(row.revision_no) !== candidate.revision || row.state_code === 'manual') return false
+    if (inspectOnly) await this.invalidateProbeIn(tx, scope, candidate.channelId, candidate.keyId)
+    else if (failure) await this.applyFailure(tx, scope, row, failure, nowMs, cooldownMs, latencyMs)
+    else await this.updateKey(tx, scope, row, 'active', '', nowMs, 0, latencyMs)
+    return true
   }
 
   async flushAlerts(scope: DataScope, deliver: (alert: PoolAlert) => Promise<void>) {

@@ -23,6 +23,8 @@ import { AccountPoolRepository, AccountRepository } from '../../../packages/core
 import { AsyncAccountControlPlane } from '../../../packages/core/storage-sql/accounts/infrastructure/accountControlPlane.js'
 import { openPlatformChannels } from './platformChannels.js'
 import { openPlatformModels } from './platformModels.js'
+import { openSharedModels } from './platformSharedModels.js'
+import { createPlatformCliInventory } from './platformCliInventory.js'
 import { createPlatformConversation } from './platformConversation.js'
 import { platformMemoryOperations } from './platformMemoryOperations.js'
 import { createPlatformReminders } from './platformReminders.js'
@@ -229,7 +231,10 @@ export async function openPlatformHub(options: Options) {
       if (!origin || !origin.startsWith('https://')) return undefined
       try { return new URL(origin).host } catch { return undefined }
     }
-    const publicModels=await openPlatformModels({db,scope,accounts:new AsyncAccountControlPlane(pool,budgets),env,host,dataDir,instance,signal})
+    const sharedModels = options.legacyConsole ? undefined : await openSharedModels({ db, scope, pool,
+      directory: dataDir, instance, env, host })
+    const sharedOptions = sharedModels ? { shared: sharedModels.registry } : {}
+    const publicModels=await openPlatformModels({db,scope,accounts:new AsyncAccountControlPlane(pool,budgets),env,host,dataDir,instance,signal,...sharedOptions})
     const rawDevices=createPlatformDevices({db,scope,env,signal,allowsText:publicModels.allowsPublicText,
       allowInsecureHttp:()=>transportState.allowInsecureHttp,trustedProxyHost,
       async wakeOwner(userId) { await forUser(userId) },
@@ -317,7 +322,7 @@ export async function openPlatformHub(options: Options) {
         const accounts = new AsyncAccountControlPlane(pool,budgets,{cache:{
           get:k=>cache.get(digest(k)),set:(k,v,ms)=>cache.set(digest(k),v,ms),
         }})
-        const models = await openPlatformModels({db,scope,publicScope:rootScope,personalEnabled:hasCapability(scheduler,'personal.models'),accounts,env,host,dataDir,instance,signal})
+        const models = await openPlatformModels({db,scope,publicScope:rootScope,personalEnabled:hasCapability(scheduler,'personal.models'),accounts,env,host,dataDir,instance,signal,...sharedOptions})
         const conversation = createPlatformConversation({db, auth, memory, models, host, personas:options.personas, bindings:options.bindings})
         const allowsText = models.allowsText
         const {engine,executions}=await dispatchFor(scope.ownerUserId)
@@ -356,6 +361,10 @@ export async function openPlatformHub(options: Options) {
         }
         const cli = createPlatformCli({actor:scheduler,hostEnabled:rawDevices.hostEnabled,rootOwnerUserId:rootScope.ownerUserId,workspaceService:projects,deviceId:identity.deviceId,env,allowsText,experience:preferences.experience})
         drain.push(()=>cli.close())
+        // A non-root member can be promoted without rebuilding this view. The service and
+        // the inventory both check the live role before accessing any binding.
+        const cliInventory = options.legacyConsole ? undefined :
+          createPlatformCliInventory({ db, actor: scheduler, rootScope, pool, cli, devices, deviceId: identity.deviceId, allowsText })
         const live = new WorkflowLive(allowsText,digest(JSON.stringify(keys)))
         const jobs = new Map<string,Promise<void>>()
         const inflight = new Map<string,AbortController>()
@@ -688,6 +697,7 @@ export async function openPlatformHub(options: Options) {
       })
       const dispose=async()=>{ for(const action of drain.reverse()) await action() }
       return { db,auth,engine,pet,policy,transport,inbox,projects,nodes,transfers,draft,pool,accounts,budgets,executions,devices,enrollment,channels,models,documents,memory,conversation,cache,live,
+        sharedModels, cliInventory, hostFence,
         jarvisSettings:preferences.settings,preferenceServices:preferences.services,github:triggers.github,observeQuota:triggers.observe,
         schedule,decide,current,close,dialect:db.dialect,scheduler,dispose,touch,retain,
         idle:()=>viewClock()-lastUsed>=idleMs && !active && !transfers.active() && !pet.retain() &&
@@ -837,7 +847,7 @@ export async function openPlatformHub(options: Options) {
       await Promise.allSettled(retiring)
     })
     const primary=await forUser(primaryId)
-    return {...primary,current,rootAuth,rawDevices,rawEnrollment,publicModels,directory,businessTasks,forActor,forDevice,forUser,
+    return {...primary,current,rootAuth,rawDevices,rawEnrollment,publicModels,directory,businessTasks,forActor,forDevice,forUser,trustedProxyHost,
       pollUsers,activeViewCount:()=>views.size,enrollment:{...rawEnrollment,...primary.enrollment}}
   } catch (error) { await close(); throw error }
 }

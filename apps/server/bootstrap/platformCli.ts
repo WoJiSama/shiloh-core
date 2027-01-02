@@ -34,6 +34,15 @@ type Profile = { executable: string; sha256: string; version: string; readOnly?:
   allowNativeSubagents?: boolean; restrictedMode?: HostCliMode; dshProfile?: 'headless' | 'acp' }
 type Workspace = { workspaceId: string; root: string; worktreeDirectory?: string; taskBookDirectory?: string; modelEgress: true;
   profiles: Partial<Record<HostCliKind, Profile>>; ci?: PlatformCiPolicy }
+type HostCliInventory = {
+  source: 'host' | 'isolated-host'
+  enabled: boolean
+  status?: 'host_config_missing' | 'host_config_unavailable'
+  profiles: {
+    adapter: HostCliKind; workspaceId: string; version: string; pin: string
+    readOnly: boolean; controlledWrite: boolean; busy: boolean | null
+  }[]
+}
 interface Settings extends HostActorOptions {
   readonly deviceId: string
   readonly hostEnabled?: () => boolean
@@ -295,7 +304,7 @@ export function createPlatformCli(options: Settings, suppliedRegistry?: Registry
     if (!access.trusted && (!compartment || !access.workspace)) return 'host_cli_isolation_unavailable'
   }
 
-  async function config(signal: AbortSignal) {
+  async function loadPolicy(signal: AbortSignal) {
     if (!configPath) throw new Error('host_cli_not_configured')
     const file = await canonical(configPath, 'file')
     const info = await stat(file)
@@ -321,11 +330,55 @@ export function createPlatformCli(options: Settings, suppliedRegistry?: Registry
         }
       }
     }
+    return workspaces
+  }
+
+  async function config(signal: AbortSignal) {
+    const workspaces = await loadPolicy(signal)
     await checkRepositories(workspaces, signal)
     if (compartment) for (const {common} of repositories.values()) {
       if (common && !within(path.join(compartment,'workspaces'),common)) throw new Error('host_cli_repository_denied')
     }
     return workspaces
+  }
+
+  async function inventoryPolicy(signal: AbortSignal): Promise<HostCliInventory> {
+    const source = access.trusted ? 'host' : 'isolated-host'
+    const empty: HostCliInventory = { source, enabled: false, profiles: [] }
+    if (actor?.signal.aborted || signal.aborted || !access.canExecute(options.deviceId) || !access.workspace) {
+      return empty
+    }
+    if (!configPath || (!access.trusted && !compartment)) return { ...empty, status: 'host_config_missing' }
+    try {
+      // Execution separately verifies physical repository identity, workspace state and the native binary.
+      const workspaces = await loadPolicy(signal)
+      if (actor?.signal.aborted || signal.aborted) return empty
+      const profiles: HostCliInventory['profiles'] = []
+      for (const workspace of workspaces) {
+        for (const adapter of Object.values(tools)) {
+          const profile = workspace.profiles[adapter]
+          if (!profile) continue
+          const usesApprovedLauncher = path.basename(profile.executable).toLowerCase() ===
+            adapter + (process.platform === 'win32' ? '.exe' : '')
+          profiles.push({
+            adapter, workspaceId: workspace.workspaceId, version: profile.version,
+            readOnly: usesApprovedLauncher && profile.readOnly === true,
+            controlledWrite: usesApprovedLauncher && adapter !== 'agy' && profile.controlledWrite === true &&
+              !!(workspace.worktreeDirectory || options.workspaceService),
+            busy: adapter === 'agy' && agyReservation?.owner === reservationOwner ? true : null,
+            pin: digest(JSON.stringify([workspace.workspaceId, workspace.root, workspace.worktreeDirectory, workspace.taskBookDirectory,
+              adapter, profile.executable, profile.sha256, profile.version, profile.readOnly, profile.controlledWrite,
+              profile.restrictedMode, profile.dshProfile, profile.allowNativeSubagents])),
+          })
+        }
+      }
+      return profiles.length ? { source, enabled: admissionDenied(options.deviceId) === undefined, profiles }
+        : { ...empty, status: 'host_config_missing' }
+    } catch (error) {
+      if (actor?.signal.aborted || signal.aborted) return empty
+      return { ...empty, status: (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+        ? 'host_config_missing' : 'host_config_unavailable' }
+    }
   }
 
   async function execute(claim: WorkflowClaim, signal: AbortSignal, publish: (text: string) => void): Promise<WorkflowCompletion> {
@@ -508,5 +561,5 @@ export function createPlatformCli(options: Settings, suppliedRegistry?: Registry
       }
     }
   }
-  return { eligible, execute, reserveAgySlot, close: () => registry.close?.() }
+  return { eligible, execute, reserveAgySlot, inventoryPolicy, close: () => registry.close?.() }
 }

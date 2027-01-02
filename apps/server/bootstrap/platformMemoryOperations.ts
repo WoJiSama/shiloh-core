@@ -24,7 +24,7 @@ export function platformMemoryOperations(input: {
     input.ensureCurrent()
   }
   const embeddingPort: UnifiedEmbeddingPort = {
-    configured: models.ownerEmbeddingConfigured === true,
+    get configured() { return models.ownerEmbeddingConfigured },
     async embed(text, options) {
       if (!models.ownerEmbeddingConfigured || !models.allowsText(text)) return null
       await authorize()

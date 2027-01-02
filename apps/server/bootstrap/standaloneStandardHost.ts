@@ -224,13 +224,18 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
           platform.pool.snapshot(platform.auth.rootScope), platform.models.dailyBudgets(),
         ])
         const { channels, keys } = snapshot
+        // Never project personal bindings from the raw root pool into a different owner's view.
+        const cli = platform.scheduler.role === 'owner' ? await platform.cliInventory?.snapshot() : undefined
+        const visible = [...channels.filter(row => row.track === 'api' ||
+          platform.scheduler.role === 'owner' && !row.channelId.startsWith('cli-v1:')), ...(cli?.channels ?? [])]
         const readiness = await platform.models.chatReadiness(snapshot, dailyBudgets)
         return {managedBy:'platform', dailyBudgets, ...readiness,
           settings:{cliStrategy:'ordered',apiStrategy:'CacheFirst',accountSwitch:'auto_quiet',scenes:{}},
-          entries:channels.filter(channel=>platform.scheduler.role==='owner'||channel.track==='api').map(channel=>({
+          entries:visible.map(channel=>({
             id:channel.channelId,track:channel.track,provider:channel.provider,label:channel.channelId,
             quotaSubjectId:channel.channelId,enabled:channel.enabled,windows:[],localCooldownUntil:null,
-            ...(channel.track==='api'?{model:channel.aliases.model,configured:keys.some(key=>key.channelId===channel.channelId)}:
+            ...(channel.track==='api'?{model:channel.aliases.model,configured:keys.some(key=>key.channelId===channel.channelId &&
+              platform.models.credentialAvailable(channel,key))}:
               {deviceId:channel.deviceId,profileId:channel.profileId}),
           }))}
       })
@@ -250,6 +255,7 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
     if (settings.enabled) {
       auth=await openStandaloneAgentConsoleAuth({
         directoryStore:users,authority,userFile:settings.userFile,env,allowSetup:settings.allowSetup,secureCookies:settings.secureCookies,
+        ...(settings.sessionTtlMs !== undefined ? {sessionTtlMs:settings.sessionTtlMs} : {}),
         ...(settings.tokenEnv?{tokenEnv:settings.tokenEnv}:{}),
         ...(settings.containerSetup ? {containerSetup:true,setupTicket:readContainerSetupTicket(env.SHILOH_SETUP_TICKET_FILE)}:{}),
         policy:{operations:[...services.map(s=>s.operation),'bindings.list','bindings.read','transfers.files'],
@@ -270,6 +276,7 @@ export async function openStandardHost(config: FullConfig | ReturnType<typeof re
           return view.transfers.handle(input)
         }},
         secureNodeRead:platform.rawDevices.secure,enrollment:platform.rawEnrollment,
+        modelProxyHost:platform.trustedProxyHost,
         frontendDir:settings.frontendDir,host:settings.host,port:settings.port,standardReadiness:true,
         channelInbound:async (...args)=>(await integration()).channels.receive(...args),
         workflowGithub:async (...args)=>(await integration()).github(...args),
