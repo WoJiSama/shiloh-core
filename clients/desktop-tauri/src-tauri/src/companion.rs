@@ -32,6 +32,10 @@ fn default_pet_opacity() -> f64 {
     1.0
 }
 
+fn default_pet_visibility() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PetPrefs {
@@ -45,6 +49,8 @@ pub(crate) struct PetPrefs {
     pub docked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dock_side: Option<String>,
+    #[serde(default = "default_pet_visibility")]
+    pub visible: bool,
     #[serde(default, skip_deserializing)]
     pub passthrough: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +67,7 @@ impl Default for PetPrefs {
             orb: false,
             docked: false,
             dock_side: None,
+            visible: default_pet_visibility(),
             passthrough: false,
             x: None,
             y: None,
@@ -248,13 +255,29 @@ pub(crate) fn toggle_commander(app: &AppHandle) {
 
 pub(crate) fn toggle_pet(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("pet") {
-        if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
-        } else {
+        let visible = !window.is_visible().unwrap_or(false);
+        let result = if visible {
             configure_floating_window(&window);
-            let _ = window.show();
+            window.show()
+        } else {
+            window.hide()
+        };
+        if result.is_ok() {
+            let _ = save_pet_visibility(app, visible);
         }
     }
+}
+
+pub(crate) fn save_pet_visibility(app: &AppHandle, visible: bool) -> Result<(), String> {
+    let state = app.state::<Companion>();
+    let updated = {
+        let mut current = state.prefs.lock().map_err(|_| "prefs-unavailable")?;
+        current.visible = visible;
+        save_prefs_file(&state.prefs_path, &current)?;
+        current.clone()
+    };
+    emit_prefs(app, &updated);
+    Ok(())
 }
 
 fn monitor_for_point(window: &WebviewWindow, cx: i32, cy: i32) -> Option<Monitor> {
@@ -362,7 +385,11 @@ pub(crate) fn place_pet(app: &AppHandle) {
         let _ = pet_dock(window.clone(), true);
     }
     let _ = window.set_ignore_cursor_events(false);
-    let _ = window.show();
+    if prefs.visible {
+        let _ = window.show();
+    } else {
+        let _ = window.hide();
+    }
 }
 
 pub(crate) fn reset_pet_position_inner(app: &AppHandle) -> Result<PetPrefs, String> {
@@ -387,11 +414,12 @@ pub(crate) fn reset_pet_position_inner(app: &AppHandle) -> Result<PetPrefs, Stri
     let pos = default_primary_position(&window, pet_size).unwrap_or(PhysicalPosition::new(120, 120));
     set_position_suppressed(&window, &state, pos)?;
     let _ = window.set_ignore_cursor_events(false);
-    let _ = window.show();
+    window.show().map_err(|_| "window-unavailable")?;
     let updated = {
         let mut current = state.prefs.lock().map_err(|_| "prefs-unavailable")?;
         current.docked = false;
         current.dock_side = None;
+        current.visible = true;
         current.passthrough = false;
         current.x = Some(pos.x);
         current.y = Some(pos.y);
@@ -909,15 +937,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pet_prefs_sanitizes_bounds_and_resets_passthrough_on_load() {
-        let dir = std::env::temp_dir().join(format!("shiloh-pet-prefs-{}", uuid::Uuid::new_v4()));
-        let path = dir.join("prefs.json");
+    fn pet_is_visible_with_missing_or_legacy_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        assert!(PetPrefs::default().visible);
+        assert!(load_prefs_file(&path).visible);
+        std::fs::write(&path, r#"{"size":96,"passthrough":true}"#).unwrap();
+        let legacy = load_prefs_file(&path);
+        assert!(legacy.visible);
+        assert!(!legacy.passthrough);
+        assert_eq!(legacy.size, 96);
+    }
+
+    #[test]
+    fn pet_prefs_persists_visibility_and_sanitizes_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
         let prefs = PetPrefs {
             size: 300,
             opacity: 0.1,
             orb: true,
             docked: true,
             dock_side: Some("right".into()),
+            visible: false,
             passthrough: true,
             x: Some(120),
             y: Some(240),
@@ -929,10 +971,14 @@ mod tests {
         assert!(loaded.orb);
         assert!(loaded.docked);
         assert_eq!(loaded.dock_side.as_deref(), Some("right"));
+        assert!(!loaded.visible);
         assert!(!loaded.passthrough);
         assert_eq!(loaded.x, Some(120));
         assert_eq!(loaded.y, Some(240));
-        let _ = std::fs::remove_dir_all(&dir);
+        let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["passthrough"].as_bool(), Some(false));
+        save_prefs_file(&path, &PetPrefs { visible: true, ..prefs }).unwrap();
+        assert!(load_prefs_file(&path).visible);
     }
 
     #[test]

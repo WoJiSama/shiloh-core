@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useUiPreferences } from '../../../../packages/console/src/shared-ui/index'
 import { invoke, listen, type DesktopState, type DirectState } from './bridge'
+import {
+  commanderDraftLimit, commanderStorageAdapter, commanderTabs, createCommanderStorage,
+  type CommanderHistoryEntry, type CommanderTab,
+} from './commanderStorage'
 import {
   parseProgressSummary, parseWorkflowList, petAction, petErrorText, petReplyText, readSelectedSkinAccent, useCompanionText, usePetRequest,
   type CaptureDisplay, type CaptureResult, type PetCommand, type PetReply, type PetStatus,
@@ -10,20 +14,19 @@ import {
 import { screenshotUrl } from './local'
 import HesperaMark from './HesperaMark.vue'
 
-interface ChatEntry {
+interface ChatEntry extends CommanderHistoryEntry {
   id: string
-  role: 'user' | 'assistant'
-  text: string
   hasScreenshot?: boolean
-  time: number
+  transient?: boolean
 }
 
 const { theme, setTheme } = useUiPreferences()
 const { labels: l, locale, setLocale } = useCompanionText()
 const skinAccent = ref(readSelectedSkinAccent())
-const tabs = ['chat', 'progress', 'devices', 'workflow'] as const
-const tab = ref<typeof tabs[number]>('chat')
+const storage = createCommanderStorage(inject(commanderStorageAdapter, undefined))
+const tab = ref<CommanderTab>('chat')
 const state = ref<PetStatus>({ enabled: false })
+const paired = ref(false)
 const peers = ref<DirectState['peers']>([])
 const displays = ref<CaptureDisplay[]>([])
 const display = ref<number>()
@@ -36,8 +39,10 @@ const message = ref('')
 const reply = ref('')
 const progressSummary = ref<ProgressSummary | null>(null)
 const busy = ref(false)
-const chatRequest = usePetRequest()
-const { pending: chatBusy, elapsed: chatElapsed } = chatRequest
+const chatRequest = shallowRef(usePetRequest())
+const chatBusy = computed(() => chatRequest.value.pending.value)
+const chatElapsed = computed(() => chatRequest.value.elapsed.value)
+const chatReady = ref(false)
 const photo = ref<{ id: string; url: string }>()
 const confirmed = ref(false)
 const history = ref<ChatEntry[]>([])
@@ -45,8 +50,16 @@ const feedEl = ref<HTMLElement | null>(null)
 let nextChatId = 1
 const subscriptions: Array<() => void> = []
 let closed = false
+let desktopVersion = 0
 let activityVersion = 0
 let pairingVersion = 0
+let pairingEpoch: string | undefined
+let desktopPhase: string | undefined
+let connected = false
+let restoringVersion: number | undefined
+let tabSelected = false
+
+const clearedPhases = new Set(['unenrolled', 'enrolling', 'pending', 'denied', 'expired', 'revoked'])
 
 const selectedWorkflowId = computed(() => (workflows.value.some(item => item.id === workflow.value) ? workflow.value : ''))
 
@@ -55,6 +68,17 @@ watch(() => state.value.enabled, enabled => {
     void loadWorkflows(false)
   }
 })
+
+function saveChat() {
+  if (!chatReady.value) return
+  void storage.save({
+    history: history.value.filter(entry => !entry.transient),
+    draft: message.value,
+    tab: tab.value,
+  })
+}
+
+watch([history, message, tab], saveChat, { deep: true, flush: 'sync' })
 
 function onStorage(event: StorageEvent) {
   if (event.key === 'shiloh-ui-theme' && (event.newValue === 'light' || event.newValue === 'dark')) {
@@ -72,7 +96,7 @@ async function callRaw(command: PetCommand): Promise<PetReply | undefined> {
   busy.value = true
   reply.value = ''
   try {
-    const result = await (command.action === 'chat' || command.action === 'draft' ? chatRequest.run(command) : petAction(command))
+    const result = await (command.action === 'chat' || command.action === 'draft' ? chatRequest.value.run(command) : petAction(command))
     if (closed || version !== pairingVersion) return undefined
     if (!result.ok) reply.value = petErrorText(result.errorCode, l.value)
     return result
@@ -80,13 +104,14 @@ async function callRaw(command: PetCommand): Promise<PetReply | undefined> {
     if (!closed && version === pairingVersion) reply.value = petErrorText(error, l.value)
     return undefined
   } finally {
-    busy.value = false
+    if (!closed && version === pairingVersion) busy.value = false
   }
 }
 
 async function call(command: PetCommand): Promise<boolean> {
+  const version = pairingVersion
   const result = await callRaw(command)
-  if (!result) return false
+  if (closed || version !== pairingVersion || !result) return false
   if (result.ok) {
     if (command.action === 'status') {
       const summary = parseProgressSummary(result.message)
@@ -118,7 +143,7 @@ async function loadWorkflows(showNotice = false) {
   } catch (error) {
     if (!closed && version === pairingVersion && showNotice) reply.value = petErrorText(error, l.value)
   } finally {
-    loadingWorkflows.value = false
+    if (!closed && version === pairingVersion) loadingWorkflows.value = false
   }
 }
 
@@ -140,7 +165,7 @@ async function scrollFeed() {
 }
 
 async function sendChat() {
-  if (busy.value || !state.value.enabled || (photo.value && !confirmed.value)) return
+  if (busy.value || !state.value.enabled || !chatReady.value || (photo.value && !confirmed.value)) return
   const text = message.value.trim()
   if (!text && !photo.value) return
   const version = pairingVersion
@@ -160,6 +185,7 @@ async function sendChat() {
       role: 'user',
       text: text || l.value.screenshotAttached,
       hasScreenshot: hadScreenshot,
+      transient: hadScreenshot,
       time: Date.now(),
     })
     if (result.message) {
@@ -167,6 +193,7 @@ async function sendChat() {
         id: `msg-${nextChatId++}`,
         role: 'assistant',
         text: petReplyText(result, l.value),
+        transient: hadScreenshot,
         time: Date.now(),
       })
     }
@@ -176,33 +203,35 @@ async function sendChat() {
 }
 
 async function capture() {
-  if (busy.value) return
+  if (busy.value || !paired.value) return
   const version = pairingVersion
   busy.value = true
   clearPhoto()
   try {
     const result = await invoke<CaptureResult>('capture_screen', { display: display.value })
-    if (closed || version !== pairingVersion) return
+    if (closed || version !== pairingVersion || !paired.value) return
     photo.value = { id: result.id, url: screenshotUrl(result.png) }
     reply.value = ''
   } catch (error) {
     if (!closed && version === pairingVersion && error !== 'capture-cancelled') reply.value = l.value.captureFailed
   } finally {
-    busy.value = false
+    if (!closed && version === pairingVersion) busy.value = false
   }
 }
 
 async function refreshLocal() {
   const version = pairingVersion
-  await Promise.allSettled([
-    invoke<DirectState>('direct_state').then(value => {
-      if (!closed && version === pairingVersion) peers.value = value.peers
-    }),
-    invoke<CaptureDisplay[]>('capture_displays').then(value => { displays.value = value }),
-  ])
+  const calls = [invoke<CaptureDisplay[]>('capture_displays').then(value => { if (!closed) displays.value = value })]
+  if (paired.value) {
+    calls.push(invoke<DirectState>('direct_state').then(value => {
+      if (!closed && version === pairingVersion && paired.value) peers.value = value.peers
+    }))
+  }
+  await Promise.allSettled(calls)
 }
 
-function navigate(next: typeof tabs[number]) {
+function navigate(next: CommanderTab) {
+  tabSelected = true
   tab.value = next
   reply.value = ''
   if (next === 'devices' || next === 'chat') void refreshLocal()
@@ -215,47 +244,115 @@ function formatTime(time: number) {
   return new Date(time).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' })
 }
 
-function close() { chatRequest.stop(); void invoke('hide_window').catch(() => {}) }
+function stopChat() { chatRequest.value.stop() }
+function close() { stopChat(); void invoke('hide_window').catch(() => {}) }
 function settings() { void invoke('open_companion_window', { target: 'settings' }).catch(() => {}) }
 
-onMounted(async () => {
-  window.addEventListener('storage', onStorage)
-  await Promise.allSettled([
-    listen<DesktopState>('desktop-state', value => {
-      if (closed || (value.phase !== 'enrolling' && value.phase !== 'unenrolled')) return
-      pairingVersion += 1
-      chatRequest.reset()
-      activityVersion += 1
-      state.value = { enabled: false }
-      peers.value = []
-      target.value = ''
-      workflow.value = ''
-      workflows.value = []
-      workflowsLoaded.value = false
-      progressSummary.value = null
-      history.value = []
-      message.value = ''
-      reply.value = ''
-      clearPhoto()
-    }),
-    listen<PetStatus>('pet-status', value => { activityVersion += 1; state.value = value }),
-  ]).then(results => {
-    for (const result of results) {
-      if (result.status !== 'fulfilled') continue
-      if (closed) result.value()
-      else subscriptions.push(result.value)
-    }
-  })
+function resetPairing() {
+  pairingVersion += 1
+  activityVersion += 1
+  chatReady.value = false
+  chatRequest.value.reset()
+  chatRequest.value = usePetRequest()
+  state.value = { enabled: false }
+  busy.value = false
+  loadingWorkflows.value = false
+  peers.value = []
+  target.value = ''
+  workflow.value = ''
+  workflows.value = []
+  workflowsLoaded.value = false
+  progressSummary.value = null
+  history.value = []
+  message.value = ''
+  reply.value = ''
+  tab.value = 'chat'
+  tabSelected = false
+  clearPhoto()
+}
+
+async function restoreChat() {
+  const version = pairingVersion
+  restoringVersion = version
+  const snapshot = await storage.load()
+  if (closed || version !== pairingVersion) return
+  const keepTab = tabSelected
+  if (snapshot) {
+    history.value = snapshot.history.map(entry => ({ ...entry, id: `msg-${nextChatId++}` }))
+    message.value = snapshot.draft
+    if (!keepTab && tab.value !== snapshot.tab) navigate(snapshot.tab)
+    void scrollFeed()
+  }
+  chatReady.value = true
+  if (keepTab) saveChat()
+}
+
+async function refreshActivity() {
   try {
     const version = activityVersion
     const value = await invoke<PetStatus>('pet_status')
-    if (!closed && version === activityVersion) state.value = value
+    if (!closed && connected && version === activityVersion) state.value = value
   } catch { /* Connection state remains unavailable. */ }
-  if (!closed) await refreshLocal()
+}
+
+function applyDesktopState(value: DesktopState) {
+  const { phase, enrollmentEpoch } = value
+  const knownEpoch = (phase === 'approved' || phase === 'error') && enrollmentEpoch && /^[a-f0-9]{64}$/.test(enrollmentEpoch)
+    ? enrollmentEpoch : undefined
+  const changed = knownEpoch !== pairingEpoch
+  if (changed || (clearedPhases.has(phase) && phase !== desktopPhase)) {
+    resetPairing()
+    pairingEpoch = knownEpoch
+    void storage.setEpoch(knownEpoch)
+  }
+  desktopPhase = phase
+
+  const wasPaired = paired.value
+  paired.value = phase === 'approved' && Boolean(knownEpoch)
+  const wasConnected = connected
+  connected = paired.value && value.connected
+  if (!connected) {
+    activityVersion += 1
+    state.value = { enabled: false }
+  } else if (changed || !wasConnected) {
+    void refreshActivity()
+  }
+  if (paired.value && (changed || !wasPaired)) void refreshLocal()
+  if (paired.value && restoringVersion !== pairingVersion) void restoreChat()
+}
+
+function trackSubscription(stop: () => void) {
+  if (closed) stop()
+  else subscriptions.push(stop)
+}
+
+onMounted(async () => {
+  window.addEventListener('storage', onStorage)
+  const [desktopEvents] = await Promise.allSettled([
+    listen<DesktopState>('desktop-state', value => {
+      if (closed) return
+      desktopVersion += 1
+      applyDesktopState(value)
+    }).then(trackSubscription),
+    listen<PetStatus>('pet-status', value => {
+      if (closed) return
+      activityVersion += 1
+      if (connected) state.value = value
+    }).then(trackSubscription),
+  ])
+  if (closed) return
+  if (desktopEvents.status === 'fulfilled') {
+    try {
+      const version = desktopVersion
+      const value = await invoke<DesktopState>('desktop_state')
+      if (!closed && version === desktopVersion) applyDesktopState(value)
+    } catch { /* Pairing state remains unavailable. */ }
+  }
+  if (!closed && !paired.value) await refreshLocal()
 })
 onUnmounted(() => {
   closed = true
-  chatRequest.reset()
+  chatRequest.value.reset()
   window.removeEventListener('storage', onStorage)
   subscriptions.forEach(stop => stop())
 })
@@ -284,7 +381,7 @@ onUnmounted(() => {
       </button>
     </header>
     <nav class="commander-tabs" :aria-label="l.commander">
-      <button v-for="item in tabs" :key="item" type="button" :aria-current="tab === item ? 'page' : undefined" :disabled="busy" @click="navigate(item)">{{ l[item] }}</button>
+      <button v-for="item in commanderTabs" :key="item" type="button" :aria-current="tab === item ? 'page' : undefined" :disabled="busy" @click="navigate(item)">{{ l[item] }}</button>
     </nav>
     <main class="commander-content">
       <div v-if="!state.enabled" class="companion-note" role="status">
@@ -310,16 +407,16 @@ onUnmounted(() => {
           <span class="thinking-dots" aria-hidden="true"><i></i><i></i><i></i></span>
           <span role="status">{{ l.thinking }}</span>
           <span aria-live="off">{{ chatElapsed }} {{ l.elapsedUnit }}</span>
-          <button type="button" data-testid="chat-cancel-wait" @click="chatRequest.stop">{{ l.stopWaiting }}</button>
+          <button type="button" data-testid="chat-cancel-wait" @click="stopChat">{{ l.stopWaiting }}</button>
         </div>
         <form class="companion-form" @submit.prevent="sendChat">
           <label>{{ l.message }}
             <textarea
               v-model="message"
-              maxlength="3200"
+              :maxlength="commanderDraftLimit"
               rows="3"
               :placeholder="l.chatShortcutHint"
-              :disabled="busy || !state.enabled"
+              :disabled="busy || !state.enabled || !chatReady"
               @keydown.ctrl.enter.prevent="sendChat"
               @keydown.meta.enter.prevent="sendChat"
             ></textarea>
@@ -331,7 +428,7 @@ onUnmounted(() => {
                 <option v-for="item in displays" :key="item.id" :value="item.id">{{ item.name || (item.id + 1) }} ({{ item.width }} × {{ item.height }})</option>
               </select>
             </label>
-            <button type="button" :disabled="busy" @click="capture">{{ l.takeScreen }}</button>
+            <button type="button" :disabled="busy || !paired" @click="capture">{{ l.takeScreen }}</button>
           </div>
           <figure v-if="photo" class="companion-screenshot">
             <img :src="photo.url" :alt="l.preview">
@@ -340,7 +437,7 @@ onUnmounted(() => {
               <label class="companion-check"><input v-model="confirmed" type="checkbox" :disabled="busy || !state.enabled"> {{ l.confirmScreenshot }}</label>
             </figcaption>
           </figure>
-          <button class="companion-primary" type="submit" :disabled="busy || !state.enabled || (!photo && !message.trim()) || Boolean(photo && !confirmed)">{{ l.send }}</button>
+          <button class="companion-primary" type="submit" :disabled="busy || !state.enabled || !chatReady || (!photo && !message.trim()) || Boolean(photo && !confirmed)">{{ l.send }}</button>
         </form>
       </section>
       <section v-else-if="tab === 'progress'" class="companion-form">

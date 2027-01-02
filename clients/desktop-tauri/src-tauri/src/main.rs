@@ -117,15 +117,14 @@ fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
 
 #[tauri::command]
 fn hide_window(window: WebviewWindow) -> Result<(), String> {
-    let label = window.label().to_owned();
-    let app = window.app_handle().clone();
     window.hide().map_err(|_| "Could not hide the desktop window".to_owned())?;
-    #[cfg(target_os = "macos")]
-    if label == "main" {
-        set_macos_dock_visible(&app, false);
+    if window.label() == "pet" {
+        companion::save_pet_visibility(window.app_handle(), false)?;
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (label, app);
+    #[cfg(target_os = "macos")]
+    if window.label() == "main" {
+        set_macos_dock_visible(window.app_handle(), false);
+    }
     Ok(())
 }
 
@@ -394,7 +393,11 @@ fn main() {
             if matches!(window.label(), "main" | "pet" | "commander") {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.hide();
+                    let _ = window.hide().map(|()| {
+                        if window.label() == "pet" {
+                            let _ = companion::save_pet_visibility(window.app_handle(), false);
+                        }
+                    });
                     #[cfg(target_os = "macos")]
                     if window.label() == "main" {
                         set_macos_dock_visible(window.app_handle(), false);

@@ -90,6 +90,7 @@ it('does not replay the previous pairing’s deletion queue, page or auto-sync c
 it('discards the commander draft and a screenshot completed during re-enrollment', async () => {
   let finishCapture!: (value: unknown) => void
   vi.mocked(invoke).mockImplementation(async command => {
+    if (command === 'desktop_state') return paired(firstEpoch) as never
     if (command === 'pet_status') return { enabled: true } as never
     if (command === 'capture_displays') return [] as never
     if (command === 'direct_state') return { peers: [] } as never

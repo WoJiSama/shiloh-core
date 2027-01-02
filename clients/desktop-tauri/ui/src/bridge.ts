@@ -57,6 +57,7 @@ export interface PetPrefs {
   orb: boolean
   docked: boolean
   dockSide?: 'left' | 'right'
+  visible: boolean
   passthrough: boolean
   x?: number
   y?: number
