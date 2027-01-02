@@ -32,6 +32,7 @@ export interface DeviceNode {
   status: string
   fingerprint?: string
   upgrade?: 'idle' | 'pending' | 'online' | 'expired' | 'revoked'
+  fileWriteApprovalExpired?: true
   pending?: {
     taskId: string
     approvalId: string

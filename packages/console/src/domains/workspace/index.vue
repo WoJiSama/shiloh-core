@@ -1,10 +1,16 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { MessageSquare, Plus, Send, Sparkles, Square } from 'lucide-vue-next'
-import { fetchJarvisMessages, fetchJarvisTurnStatus, jarvisChatErrorMessage, streamJarvisChat, type JarvisChatInput,
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
+import { MessageSquare, Paperclip, Plus, Send, Sparkles, Square } from 'lucide-vue-next'
+import { ApiError } from '../../lib/api'
+import { clientId } from '../../lib/clientId'
+import { confirmAction } from '../../lib/confirmDialog'
+import { fetchJarvisMessages, fetchJarvisTurnStatus, fetchJarvisWorkspaceCapabilities, jarvisChatErrorMessage, streamJarvisChat, type JarvisChatInput,
   type JarvisChatMessageDto, type JarvisChatTurnStatus, type JarvisSessionBinding } from '../../lib/jarvisApi'
-import { rebindChatTurn } from '../../lib/jarvisChatState'
+import { savedChatTurnMessage, useSavedJarvisTurns } from '../../lib/jarvisChatRecovery'
+import { useJarvisChatRoute } from '../../lib/jarvisChatRoute'
+import { createSessionView, jarvisChatWorkspace, rebindChatTurn } from '../../lib/jarvisChatState'
+import { useOpsResource } from '../../lib/operations'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
 import { poolPath, poolTag, type Pool } from '../models/pool'
 import { post, publicError, useDomainResource } from '../resource'
@@ -12,7 +18,6 @@ import '../domain.css'
 import WorkflowDraftDialog from '../tasks/workflow/WorkflowDraftDialog.vue'
 
 const route = useRoute()
-const router = useRouter()
 const draftDialog = ref<InstanceType<typeof WorkflowDraftDialog>>()
 const projectId = computed(() => typeof route.query.projectId === 'string' ? route.query.projectId : '')
 
@@ -22,6 +27,8 @@ const tag = 'workspace-sessions'
 const { locale, t } = useUiPreferences()
 const { data, error, loading, refresh } = useDomainResource<Workspace>(path, tag)
 const { data: poolData } = useDomainResource<Pool>(poolPath, poolTag)
+const capabilities = useOpsResource((signal) => fetchJarvisWorkspaceCapabilities({ signal }))
+const turnStatusSupported = computed(() => capabilities.data.value?.turnStatus ?? (poolData.value?.managedBy === 'platform'))
 const noModelConfigured = computed(() => {
   const pool = poolData.value
   if (!pool) return false
@@ -29,16 +36,22 @@ const noModelConfigured = computed(() => {
   return !pool.hasPrivateChat && !pool.entries.some((entry) => entry.track === 'api' && entry.enabled && entry.configured !== false)
 })
 
-const selectedSessionId = computed(() => typeof route.query.session === 'string' ? route.query.session : '')
+const chat = jarvisChatWorkspace()
+const { selectedSessionId, resolveSession, selectSession, sessionLink } = useJarvisChatRoute('/workspace', chat)
+const chatRoute = computed(() => sessionLink('/workspace/chat'))
+watch(data, (result) => {
+  for (const session of result?.sessions ?? []) chat.rememberAvailableSession(session.sessionId)
+}, { immediate: true })
+const say = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
+const readiness = computed(() => !poolData.value ? undefined : noModelConfigured.value
+  ? say('对话暂不可用', 'Chat unavailable')
+  : poolData.value.privateSelected ? say('个人模型就绪', 'Private model ready') : say('对话就绪', 'Chat ready'))
 const historyBinding = ref<JarvisSessionBinding>()
 const selected = computed(() => {
   const listed = data.value?.sessions.find((item) => item.sessionId === selectedSessionId.value)
   const loaded = historyBinding.value
   return loaded?.sessionId === selectedSessionId.value && (!listed || loaded.revision > listed.revision) ? loaded : listed
 })
-function selectSession(id: string) {
-  if (id !== selectedSessionId.value) void router.replace({ query: { ...route.query, session: id } })
-}
 const form = ref<HTMLDialogElement>()
 const formDialogOpen = ref(false)
 const transcript = ref<HTMLElement>()
@@ -66,6 +79,14 @@ watch(selected, (binding) => {
 }, { flush: 'sync' })
 let stream: AbortController | undefined
 let historyRequest: AbortController | undefined
+let turnRequest: AbortController | undefined
+const savedTurns = useSavedJarvisTurns(chat, turnStatusSupported, (id) => {
+  if (id === selectedSessionId.value) void loadHistory(id)
+}, (turn) => pendingTurn.value?.clientTurnId === turn.clientTurnId || Boolean(chat.sessionViews.get(turn.sessionId)?.generation))
+const savedSessionTurns = computed(() => turnStatusSupported.value
+  ? savedTurns.turns.value.filter((turn) => turn.sessionId === selectedSessionId.value &&
+    turn.clientTurnId !== pendingTurn.value?.clientTurnId)
+  : [])
 
 function roleLabel(role: string) {
   if (role === 'user') return t('tasks.sessionRoleUser')
@@ -85,6 +106,7 @@ function scrollToLatest() {
 }
 
 async function loadHistory(id: string) {
+  if (chat.signal.aborted) return false
   historyRequest?.abort()
   const request = new AbortController()
   historyRequest = request
@@ -92,7 +114,9 @@ async function loadHistory(id: string) {
   try {
     const result = await fetchJarvisMessages(id, 60, { signal: request.signal })
     if (historyRequest !== request) return false
-    if (result.session && result.personaId && result.bindingRevision !== undefined &&
+    if (result.session?.sessionId === id || result.messages.length) chat.rememberAvailableSession(id)
+    else if (result.session === null && result.bindingRevision !== undefined) chat.forgetUnavailableSelection(id)
+    if (result.session?.sessionId === id && result.personaId && result.bindingRevision !== undefined &&
         result.bindingRevision >= (historyBinding.value?.revision ?? 0)) {
       historyBinding.value = { sessionId: id, title: result.session.title, personaId: result.personaId,
         revision: result.bindingRevision, focusDeviceId: selected.value?.focusDeviceId ?? null }
@@ -101,7 +125,10 @@ async function loadHistory(id: string) {
     scrollToLatest()
     return true
   } catch (cause) {
-    if (historyRequest === request && !request.signal.aborted) chatError.value ??= cause
+    if (historyRequest === request && !request.signal.aborted) {
+      if (cause instanceof ApiError && cause.status === 404) chat.forgetUnavailableSelection(id)
+      chatError.value ??= cause
+    }
     return false
   } finally {
     if (historyRequest === request) {
@@ -114,8 +141,10 @@ async function loadHistory(id: string) {
 function resetChat() {
   stream?.abort()
   historyRequest?.abort()
+  turnRequest?.abort()
   stream = undefined
   historyRequest = undefined
+  turnRequest = undefined
   sending.value = false
   historyLoading.value = false
   messages.value = []
@@ -131,11 +160,51 @@ function resetChat() {
   pendingStatus.value = undefined
   checkingTurn.value = false
 }
-watch(selectedSessionId, () => {
+// Keep ordinary unsent drafts in the same identity-scoped, memory-only workspace
+// as rich chat. Files and unresolved deliveries always stay with their original composer.
+function textDraft(id: string) {
+  const view = chat.sessionViews.get(id)
+  return view?.files.length || view?.recovery || view?.generation ? undefined : view
+}
+function protectedComposer(id: string) {
+  return chat.sessionViews.has(id) && !textDraft(id)
+}
+async function confirmSwitch() {
+  if (chat.signal.aborted) return true
+  if (!sending.value && !pendingTurn.value && !checkingTurn.value &&
+    !(question.value && protectedComposer(selectedSessionId.value))) return true
+  return confirmAction({
+    title: say('离开当前会话？', 'Leave this conversation?'),
+    message: sending.value || pendingTurn.value || checkingTurn.value
+      ? say('发送结果尚未确认。离开会停止跟踪，请先核实状态，避免重复发送。',
+        'Delivery is unconfirmed. Leaving stops tracking this turn. Check its status before sending again.')
+      : say('完整对话中已有附件或待处理消息。离开会放弃当前输入。', 'Chat has an attachment or a pending turn. Leaving discards the text entered here.'),
+    confirmText: say('离开', 'Leave'), cancelText: t('common.cancel'), danger: true,
+  })
+}
+onBeforeRouteLeave(confirmSwitch)
+onBeforeRouteUpdate((to, from) => resolveSession(to.query) === resolveSession(from.query) || confirmSwitch())
+watch(selectedSessionId, (id) => {
   resetChat()
-  if (selectedSessionId.value) void loadHistory(selectedSessionId.value)
+  chat.select(id)
+  if (id) {
+    question.value = textDraft(id)?.draft ?? ''
+    void loadHistory(id)
+  }
 }, { immediate: true })
-onScopeDispose(resetChat)
+function rememberDraft(event: Event) {
+  const value = (event.target as HTMLTextAreaElement).value
+  const id = selectedSessionId.value
+  if (!id || !selected.value || protectedComposer(id) || pendingTurn.value || sending.value) return
+  if (!chat.sessionViews.has(id) && value) chat.sessionViews.set(id, createSessionView())
+  const view = textDraft(id)
+  if (view) view.draft = value
+}
+chat.signal.addEventListener('abort', resetChat, { once: true })
+onScopeDispose(() => {
+  chat.signal.removeEventListener('abort', resetChat)
+  resetChat()
+})
 
 async function send() {
   const session = selected.value
@@ -146,27 +215,35 @@ async function send() {
     return
   }
   await runChat({ sessionId: session.sessionId, personaId: session.personaId, revision: session.revision,
-    clientTurnId: crypto.randomUUID(), text })
+    clientTurnId: clientId(), text })
 }
 
 async function checkTurn() {
   const input = pendingTurn.value
   if (!input || checkingTurn.value || sending.value) return
+  const request = new AbortController()
+  turnRequest = request
   checkingTurn.value = true
   try {
-    const status = await fetchJarvisTurnStatus(input.sessionId, input.clientTurnId)
-    if (pendingTurn.value?.clientTurnId !== input.clientTurnId) return
+    const status = await fetchJarvisTurnStatus(input.sessionId, input.clientTurnId, { signal: request.signal })
+    if (turnRequest !== request || pendingTurn.value?.clientTurnId !== input.clientTurnId) return
+    if (status.clientTurnId !== input.clientTurnId) throw new Error('Turn status does not match the requested turn')
     pendingStatus.value = status
     if (status.state === 'complete') {
+      savedTurns.finish(input.clientTurnId)
+      chat.rememberAvailableSession(input.sessionId)
       pendingTurn.value = undefined
       chatError.value = undefined
       await loadHistory(input.sessionId)
     } else chatError.value = { message: status.retryable ? t('workspace.chatCanRetry') :
       jarvisChatErrorMessage(locale.value, status.errorCode ?? 'turn_inflight', t('workspace.chatStatusUnavailable')) }
   } catch (cause) {
-    if (pendingTurn.value?.clientTurnId === input.clientTurnId) chatError.value = { message: t('workspace.chatStatusUnavailable') }
+    if (turnRequest === request) chatError.value = { message: t('workspace.chatStatusUnavailable') }
   } finally {
-    if (!pendingTurn.value || pendingTurn.value.clientTurnId === input.clientTurnId) checkingTurn.value = false
+    if (turnRequest === request) {
+      turnRequest = undefined
+      checkingTurn.value = false
+    }
   }
 }
 
@@ -179,10 +256,18 @@ async function retryTurn() {
 }
 
 async function runChat(input: JarvisChatInput & { clientTurnId: string }) {
-  const { text, sessionId } = input
+  const { text, sessionId, clientTurnId } = input
+  if (chat.signal.aborted) return
+  if (capabilities.data.value?.turnStatus !== false) {
+    chat.trackTurn({ sessionId, clientTurnId, createdAt: Date.now() })
+  }
   const controller = new AbortController()
   stream = controller
   sending.value = true
+  // A disconnected stream can still have been accepted. Never copy a turn
+  // awaiting a receipt into a second composer as a new unsent draft.
+  const draft = textDraft(sessionId)
+  if (draft?.draft.trim() === text) draft.draft = ''
   liveQuestion.value = ''
   liveReply.value = ''
   liveQuestionAt.value = 0
@@ -211,6 +296,10 @@ async function runChat(input: JarvisChatInput & { clientTurnId: string }) {
         if (event.type === 'turn_complete') {
           completed = true
           succeeded = event.result.status === 'completed'
+          if (succeeded) {
+            savedTurns.finish(clientTurnId)
+            chat.rememberAvailableSession(sessionId)
+          }
           liveReply.value = event.result.replyText || liveReply.value
           if (!liveReplyAt.value) liveReplyAt.value = Date.now()
           approvalNeeded.value ||= event.result.pendingApprovals.length > 0
@@ -232,7 +321,7 @@ async function runChat(input: JarvisChatInput & { clientTurnId: string }) {
   } finally {
     if (stream === controller) {
       if (succeeded) pendingTurn.value = undefined
-      else if (poolData.value?.managedBy === 'platform') pendingTurn.value = input
+      else if (turnStatusSupported.value) pendingTurn.value = input
       if (await loadHistory(sessionId) && stream === controller) {
         liveReply.value = ''
         liveQuestion.value = ''
@@ -334,7 +423,7 @@ async function changeRole(event: Event) {
       <div class="domain-actions">
         <RouterLink v-if="projectId" class="domain-badge" to="/projects">{{ projectId }}</RouterLink>
         <button type="button" class="domain-button" data-testid="workbench-workflow-draft" @click="draftDialog?.open(question, projectId)"><Sparkles :size="15" />{{ locale === 'zh-CN' ? '生成工作流草稿' : 'Generate workflow draft' }}</button>
-        <RouterLink class="domain-button" :to="{ path: '/workspace/chat', query: selectedSessionId ? { session: selectedSessionId } : {} }">{{ t('shell.chatTools') }}</RouterLink>
+        <RouterLink class="domain-button" :to="chatRoute">{{ t('shell.chatTools') }}</RouterLink>
         <button v-if="data && data.canCreateRoles !== false" type="button" class="domain-button" data-tone="brand" @click="newItem()"><Plus :size="15" />{{ t('shell.role') }}</button>
       </div>
     </header>
@@ -379,7 +468,11 @@ async function changeRole(event: Event) {
         </div>
         <template v-else>
           <header class="wb-split-main-head">
-            <h2 class="domain-truncate workspace-chat-title">{{ selected.title }}</h2>
+            <div class="workspace-chat-heading">
+              <h2 class="domain-truncate workspace-chat-title">{{ selected.title }}</h2>
+              <span v-if="readiness" class="domain-badge" data-testid="workspace-readiness"
+                :data-tone="noModelConfigured ? 'warn' : 'ok'">{{ readiness }}</span>
+            </div>
             <div class="domain-actions workspace-chat-controls">
               <label v-if="data?.canCreateRoles !== undefined" class="workspace-inline-select">
                 <span class="domain-muted">{{ t('shell.role') }}</span>
@@ -431,16 +524,26 @@ async function changeRole(event: Event) {
               <span>{{ t(poolData?.managedBy === 'platform' ? poolData.privateSelected ? 'models.privateChatUnavailable' : 'models.chatUnavailable' : 'tasks.workspaceNoModel') }}</span>
               <RouterLink class="domain-button" data-tone="brand" to="/models">{{ t('tasks.workspaceGoModels') }}</RouterLink>
             </div>
+            <div v-for="turn in savedSessionTurns" :key="turn.clientTurnId" class="domain-actions">
+              <button class="domain-button" type="button" :disabled="turn.checking || sending" @click="savedTurns.check(turn)">{{ t('workspace.chatCheckStatus') }}</button>
+              <span role="status">{{ savedChatTurnMessage(turn, locale) }}</span>
+            </div>
             <div v-if="pendingTurn && !sending" class="domain-actions">
               <button class="domain-button" type="button" :disabled="checkingTurn" @click="checkTurn">{{ t('workspace.chatCheckStatus') }}</button>
               <button v-if="pendingStatus?.retryable" class="domain-button" type="button" :disabled="checkingTurn || busy" @click="retryTurn">{{ t('workspace.chatRetryTurn') }}</button>
             </div>
             <form class="workspace-composer domain-stack" @submit.prevent="send">
-              <textarea v-model="question" class="workspace-composer-input" :placeholder="t('shell.prompt')" :aria-label="t('shell.prompt')" :disabled="sending" maxlength="16000" required />
+              <textarea v-model="question" class="workspace-composer-input" :placeholder="t('shell.prompt')" :aria-label="t('shell.prompt')"
+                :disabled="sending" maxlength="16000" required @input="rememberDraft" />
               <div class="workspace-composer-bar">
-                <button type="button" class="wb-ghost-btn" @click="draftDialog?.open(question, projectId)">
-                  <Sparkles :size="13" />{{ locale === 'zh-CN' ? '工作流草稿' : 'Workflow draft' }}
-                </button>
+                <div class="domain-actions">
+                  <RouterLink class="wb-ghost-btn" data-testid="workspace-attachments" :to="chatRoute">
+                    <Paperclip :size="14" />{{ say('添加附件', 'Attach files') }}
+                  </RouterLink>
+                  <button type="button" class="wb-ghost-btn" @click="draftDialog?.open(question, projectId)">
+                    <Sparkles :size="13" />{{ say('工作流草稿', 'Workflow draft') }}
+                  </button>
+                </div>
                 <div class="domain-actions">
                   <button v-if="sending" class="domain-button" type="button" @click="stream?.abort()"><Square :size="13" />{{ t('shell.stop') }}</button>
                   <button v-else class="domain-button" data-tone="brand" type="submit" :disabled="busy || !question.trim()"><Send :size="13" />{{ t('shell.send') }}</button>
@@ -484,6 +587,8 @@ async function changeRole(event: Event) {
 .workspace-new-session { justify-self: start; margin-top: 2px; }
 .workspace-empty-pane { place-content: center; }
 .workspace-chat-title { font-size: 14.5px; font-weight: 650; }
+.workspace-chat-heading { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; min-width:0; max-width:100%; }
+.workspace-chat-title, .workspace-chat-controls { min-width:0; max-width:100%; }
 .workspace-chat-controls { gap: 10px; }
 .workspace-inline-select { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .workspace-inline-select select { width: auto; min-width: 110px; padding: 4px 8px; font-size: 12.5px; }
@@ -515,6 +620,7 @@ async function changeRole(event: Event) {
 }
 .workspace-composer-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -535,7 +641,11 @@ async function changeRole(event: Event) {
   font-size: 12.5px;
 }
 .workspace-dialog { width: min(430px, calc(100vw - 32px)); }
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .workspace-split { height: auto; min-height: 0; }
+  .workspace-inline-select { flex-wrap:wrap; max-width:100%; }
+  .workspace-inline-select select { max-width:100%; }
+  .workspace-composer-bar { padding: 6px; }
+  .workspace-composer-bar .domain-actions:last-child { margin-inline-start: auto; }
 }
 </style>

@@ -46,8 +46,8 @@ import {
   Terminal,
   X
 } from 'lucide-vue-next'
-import { RouterLink, routeLocationKey, routerKey } from 'vue-router'
-import { WEB_CHAT_TITLE_LIMIT, WEB_SESSION_ID_PATTERN } from '../../../plugin-sdk/contracts/jarvisWeb'
+import { RouterLink, routeLocationKey } from 'vue-router'
+import { WEB_CHAT_TITLE_LIMIT } from '../../../plugin-sdk/contracts/jarvisWeb'
 import {
   inspectWebChatAttachment,
   readStandardWebChatAttachment,
@@ -108,6 +108,9 @@ import {
   type TimelineMessage,
   type TurnRecovery
 } from '../lib/jarvisChatState'
+import { savedChatTurnMessage, useSavedJarvisTurns } from '../lib/jarvisChatRecovery'
+import { useJarvisChatRoute } from '../lib/jarvisChatRoute'
+import { validChatSessionId } from '../lib/jarvisChatStorage'
 import { parseMarkdownBlocks } from '../lib/jarvisMarkdown'
 import {
   fetchJarvisPersonas,
@@ -200,7 +203,7 @@ function fileKey(item: DraftAttachment) {
 
 const toast = useMessage()
 const route = inject(routeLocationKey, undefined)
-const router = inject(routerKey, undefined)
+const chat = jarvisChatWorkspace()
 const {
   activeSessionId,
   sessionViews,
@@ -209,7 +212,9 @@ const {
   streamedApprovals,
   streamRendering,
   select
-} = jarvisChatWorkspace()
+} = chat
+const { selectedSessionId, selectSession: selectOnRoute, sessionLink } = useJarvisChatRoute('/workspace/chat', chat)
+select(selectedSessionId.value)
 const search = ref('')
 const searchQuery = computed(() => search.value.trim() || undefined)
 const sessions = useOpsResource(
@@ -238,6 +243,11 @@ const events = useOpsResource((signal) => fetchJarvisEvents(eventLimit, { signal
 const settings = useOpsResource((signal) => fetchJarvisSettings({ signal }))
 const catalog = useOpsResource((signal) => fetchJarvisPersonas({ signal }))
 const capabilities = useOpsResource((signal) => fetchJarvisWorkspaceCapabilities({ signal }))
+const turnStatusSupported = computed(() => capabilities.data.value?.turnStatus === true)
+const savedTurns = useSavedJarvisTurns(chat, turnStatusSupported, (id) => { void loadHistory(id) }, (turn) => {
+  const view = sessionViews.get(turn.sessionId)
+  return Boolean(view?.generation || view?.recovery?.input.clientTurnId === turn.clientTurnId)
+})
 const standardAttachments = computed(() => capabilities.data.value?.attachmentProfile === 'standard')
 const toolDialog = ref<InstanceType<typeof PlatformToolDialog>>()
 const toolSuggestions = computed(() => ([
@@ -280,6 +290,10 @@ function sessionLabel(id: string) {
 const sessionTitle = computed(() => sessionLabel(activeSessionId.value))
 const selectedPersonaId = computed(() => sessionPersonaId(activeSessionId.value))
 const session = computed(() => sessionViews.get(activeSessionId.value)!)
+const savedSessionTurns = computed(() => turnStatusSupported.value
+  ? savedTurns.turns.value.filter((turn) => turn.sessionId === activeSessionId.value &&
+    turn.clientTurnId !== session.value.recovery?.input.clientTurnId)
+  : [])
 const stream = computed(() => session.value.generation)
 const timeline = computed(() => mergeTimeline(session.value))
 const unreadDefaultReminders = computed(() =>
@@ -297,6 +311,7 @@ const sessionList = computed(() => {
   if (!searchQuery.value) {
     ids.add(defaultSession)
     for (const id of sessionViews.keys()) ids.add(id)
+    if (turnStatusSupported.value) for (const turn of savedTurns.turns.value) ids.add(turn.sessionId)
   } else {
     const query = searchQuery.value.toLocaleLowerCase()
     for (const id of sessionViews.keys()) {
@@ -417,6 +432,8 @@ function rememberBinding(id: string, personaId: string | undefined, revision: nu
 }
 
 function rememberSession(item: JarvisSessionSummary) {
+  if (chat.signal.aborted || !validChatSessionId(item.sessionId)) return
+  chat.rememberAvailableSession(item.sessionId)
   knownSessions.set(item.sessionId, item)
   rememberBinding(item.sessionId, item.personaId, item.bindingRevision)
 }
@@ -566,7 +583,9 @@ async function loadHistory(id: string) {
     do {
       const page = await fetchJarvisMessages(id, historyPageSize, { signal, afterSeq })
       if (signal.aborted || view.historyEpoch !== epoch) return
-      if (page.session) rememberSession(page.session)
+      if (page.session?.sessionId === id) rememberSession(page.session)
+      if (page.messages.length) chat.rememberAvailableSession(id)
+      else if (latestPage && page.session === null && page.bindingRevision !== undefined) chat.forgetUnavailableSelection(id)
       rememberBinding(id, page.personaId, page.bindingRevision)
       if (id !== activeSessionId.value && view.initialized) {
         view.unreadReminders += page.messages.filter(({ seq, notification }) =>
@@ -586,7 +605,10 @@ async function loadHistory(id: string) {
     view.error = ''
     if (id === activeSessionId.value) void scrollToLatest()
   } catch (error) {
-    if (!signal.aborted && view.historyEpoch === epoch) view.error = errorText(error)
+    if (!signal.aborted && view.historyEpoch === epoch) {
+      if (error instanceof ApiError && error.status === 404) chat.forgetUnavailableSelection(id)
+      view.error = errorText(error)
+    }
   } finally {
     if (historyRequests.get(id) === request) {
       historyRequests.delete(id)
@@ -674,17 +696,9 @@ function restoreTimeline(id: string) {
   })
 }
 
-function sessionFromRoute() {
-  const id = route?.query.session
-  return typeof id === 'string' && WEB_SESSION_ID_PATTERN.test(id) ? id : undefined
-}
-
 function selectSession(id: string) {
-  changeActiveSession(id)
   if (compactViewport.matches) sessionsExpanded.value = false
-  if (router && route?.path === '/workspace/chat' && route.query.session !== id) {
-    void router.push({ query: { ...route.query, session: id } })
-  }
+  selectOnRoute(id)
 }
 
 function newSession() {
@@ -726,8 +740,8 @@ async function subscribeToMessages(id: string, reconcile = true) {
   messageRequests = controller
   const { signal } = controller
   if (reconcile) await loadHistory(id)
-  if (signal.aborted || document.hidden || authBlocked) return
-  const view = sessionViews.get(id)!
+  const view = sessionViews.get(id)
+  if (signal.aborted || document.hidden || authBlocked || !view) return
   let streamAuthFailed = false
   void streamJarvisMessages(id, ({ lastSeq, revision, changedMessages, reset }) => {
     messageStreamHealthy = true
@@ -771,9 +785,7 @@ async function subscribeToMessages(id: string, reconcile = true) {
   })
 }
 
-watch(() => sessionFromRoute(), (id) => {
-  if (route?.path === '/workspace/chat' && id) changeActiveSession(id)
-})
+watch(selectedSessionId, changeActiveSession)
 watch(() => route?.query.panel, (panel) => {
   if (panel === 'verification' || panel === 'approvals') openDrawer(panel)
 })
@@ -1133,7 +1145,7 @@ function createFrameHandler(view: SessionView, id: string, assistant: AssistantM
     cancelFrame?.()
     cancelFrame = undefined
     streamRendering.flushes.delete(flushDeltas)
-    if (!textDelta && !reasoningDelta) return
+    if (chat.signal.aborted || (!textDelta && !reasoningDelta)) return
     if (textDelta) {
       reply += textDelta
       textDelta = ''
@@ -1359,8 +1371,11 @@ async function checkTurnStatus() {
   try {
     const status = await fetchJarvisTurnStatus(sessionId, clientTurnId, { signal: pageRequests.signal })
     if (view.recovery !== recovery) return
+    if (status.clientTurnId !== clientTurnId) throw new Error('Turn status does not match the requested turn')
     recovery.status = status
     if (status.state === 'complete') {
+      savedTurns.finish(clientTurnId)
+      chat.rememberAvailableSession(sessionId)
       view.recovery = undefined
       view.live = view.live.filter(item => item.clientTurnId !== clientTurnId)
       await loadHistory(sessionId)
@@ -1387,7 +1402,12 @@ async function retryTurn() {
 
 async function runChat(view: SessionView, recovery: TurnRecovery, clearDraft: boolean) {
   const { input, user } = recovery
-  const id = input.sessionId
+  const { sessionId: id, clientTurnId } = input
+  if (chat.signal.aborted) return
+  const isRetry = view.recovery?.input.clientTurnId === clientTurnId
+  if (capabilities.data.value?.turnStatus !== false) {
+    chat.trackTurn({ sessionId: id, clientTurnId, createdAt: Date.now() })
+  }
   const controller = new AbortController()
   view.generation = controller
   view.composerError = ''
@@ -1403,7 +1423,7 @@ async function runChat(view: SessionView, recovery: TurnRecovery, clearDraft: bo
       input,
       {
         onAccepted() {
-          if (controller.signal.aborted) return
+          if (controller.signal.aborted || chat.signal.aborted) return
           accepted = true
           view.live = view.live.filter(item => item.clientTurnId !== input.clientTurnId)
           appendLiveMessages(view, user, assistant)
@@ -1414,7 +1434,14 @@ async function runChat(view: SessionView, recovery: TurnRecovery, clearDraft: bo
           }
           if (!leaving && id === activeSessionId.value) void scrollToLatest(true)
         },
-        onEvent: applyFrame
+        onEvent(event) {
+          if (chat.signal.aborted) return
+          applyFrame(event)
+          if (event.type === 'turn_complete' && assistant.turn.status === 'finished') {
+            savedTurns.finish(clientTurnId)
+            chat.rememberAvailableSession(id)
+          }
+        }
       },
       { signal: controller.signal }
     )
@@ -1425,6 +1452,7 @@ async function runChat(view: SessionView, recovery: TurnRecovery, clearDraft: bo
         assistant.turn.status = 'failed'
         assistant.turn.note = errorText(error)
       } else if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+        if (!isRetry) savedTurns.finish(clientTurnId)
         view.composerError = error.status === 413
           ? '服务端拒收：消息与附件的完整请求超出限制。草稿和附件已保留。'
           : `服务端拒收，草稿和附件已保留。${errorText(error)}`
@@ -1435,21 +1463,23 @@ async function runChat(view: SessionView, recovery: TurnRecovery, clearDraft: bo
     }
   } finally {
     flushDeltas()
-    if (accepted) {
-      finishAssistantTurn(assistant.turn, controller.signal.aborted, '对话流已断开，未收到完成回执')
-    } else if (controller.signal.aborted) {
-      uncertain = true
-      view.composerError = '已停止等待接收确认，草稿和附件已保留。'
-    }
-    if (assistant.turn.status === 'finished') view.recovery = undefined
-    else if (capabilities.data.value?.turnStatus && (accepted || uncertain)) view.recovery = recovery
-    view.generation = undefined
-    if (!leaving) {
-      void sessions.refresh()
-      refreshLiveApprovals()
-      void events.refresh()
-      void loadHistory(id)
-      if (id === activeSessionId.value) void scrollToLatest()
+    if (!chat.signal.aborted) {
+      if (accepted) {
+        finishAssistantTurn(assistant.turn, controller.signal.aborted, '对话流已断开，未收到完成回执')
+      } else if (controller.signal.aborted) {
+        uncertain = true
+        view.composerError = '已停止等待接收确认，草稿和附件已保留。'
+      }
+      if (assistant.turn.status === 'finished') view.recovery = undefined
+      else if (capabilities.data.value?.turnStatus && (accepted || uncertain)) view.recovery = recovery
+      view.generation = undefined
+      if (!leaving) {
+        void sessions.refresh()
+        refreshLiveApprovals()
+        void events.refresh()
+        void loadHistory(id)
+        if (id === activeSessionId.value) void scrollToLatest()
+      }
     }
   }
 }
@@ -1524,12 +1554,8 @@ function updateVisibility() {
 
 onMounted(() => {
   compactViewport.addEventListener('change', syncSessionSidebar)
-  const id = sessionFromRoute() ?? activeSessionId.value
-  select(id)
+  const id = activeSessionId.value
   session.value.unreadReminders = 0
-  if (route?.path === '/workspace/chat' && route.query.session !== id) {
-    void router?.replace({ query: { ...route.query, session: id } })
-  }
   if (route?.query.panel === 'verification' || route?.query.panel === 'approvals') {
     openDrawer(route.query.panel)
   }
@@ -1538,6 +1564,11 @@ onMounted(() => {
   document.addEventListener('visibilitychange', updateVisibility)
   window.addEventListener('online', syncVisible)
 })
+chat.signal.addEventListener('abort', () => {
+  leaving = true
+  stopVisibleSync()
+  pageRequests.abort()
+}, { once: true, signal: pageRequests.signal })
 onBeforeUnmount(() => {
   leaving = true
   compactViewport.removeEventListener('change', syncSessionSidebar)
@@ -1590,7 +1621,7 @@ onBeforeUnmount(() => {
         />
       </div>
       <div class="toolbar-actions">
-        <RouterLink :to="{ path: '/workspace', query: { session: activeSessionId } }" class="toolbar-link" :aria-label="tr('在工作台继续', 'Continue in workspace')" :title="tr('在工作台继续', 'Continue in workspace')">
+        <RouterLink :to="sessionLink('/workspace')" class="toolbar-link" :aria-label="tr('在工作台继续', 'Continue in workspace')" :title="tr('在工作台继续', 'Continue in workspace')">
           <MessageSquare :size="15" aria-hidden="true" /><span>{{ tr('工作台', 'Workspace') }}</span>
         </RouterLink>
         <RouterLink to="/personas" class="toolbar-link" :aria-label="tr('人设与绑定', 'Personas & bindings')" :title="tr('人设与绑定', 'Personas & bindings')">
@@ -1996,6 +2027,12 @@ onBeforeUnmount(() => {
             </NButton>
             <NButton v-if="capabilities.data.value?.reminders?.createInChat" size="small" secondary round
               @click="choosePrompt(tr('请帮我设置一个提醒', 'Help me set a reminder'))">{{ tr('设置提醒', 'Set a reminder') }}</NButton>
+          </div>
+          <div v-for="turn in savedSessionTurns" :key="turn.clientTurnId" class="composer-actions">
+            <NButton size="small" secondary :disabled="Boolean(stream)" :loading="turn.checking" @click="savedTurns.check(turn)">
+              {{ tr('查询发送状态', 'Check turn status') }}
+            </NButton>
+            <span role="status">{{ savedChatTurnMessage(turn, locale) }}</span>
           </div>
           <div v-if="session.recovery && !stream" class="composer-actions">
             <NButton size="small" secondary :loading="session.recovery.checking" @click="checkTurnStatus">

@@ -1,11 +1,11 @@
-﻿import { checkSessionLifetime,consoleSession,switchSession,type ConsoleIdentity } from './consoleSession'
+﻿import { checkSessionLifetime,consoleSession,switchSession,type AuthState,type ConsoleIdentity } from './consoleSession'
 import { ref } from 'vue'
 import { ConsoleBindingError, createConsoleBindings } from './consoleBindings'
 import { consoleRestart, isConfigurationRead, isConfigurationWrite } from './consoleRestart'
 import { parseWorkspace } from './workspaceModel'
 import { parseConfigurationCommitResult } from './workspaceChangeModel'
 import { consoleQueries } from './consoleQueries'
-import { clearConsoleToken, consoleFetch, consoleToken } from './transportFetch'
+import { clearConsoleToken, consoleFetch, consoleToken, recheckConsoleSession } from './transportFetch'
 
 export class ApiError extends Error {
   status: number
@@ -16,32 +16,14 @@ export class ApiError extends Error {
     this.details = details
   }
 }
-let sessionCheck: Promise<void> | null = null
-async function checkSession(headers: HeadersInit | undefined) {
-  if (!sessionCheck)
-    sessionCheck = (async () => {
-      try {
-        const response = await consoleFetch('/api/auth/state', { headers })
-        if (!response.ok) return
-        const state = await response.json()
-        if (!state.username && !state.tokenWorks)
-          window.dispatchEvent(new CustomEvent('console:unauthorized'))
-      } catch {
-        /* An unavailable upstream does not establish that the console session expired. */
-      }
-    })().finally(() => {
-      sessionCheck = null
-    })
-  await sessionCheck
-}
 async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const session=consoleSession()
   const response = await consoleFetch(path, options)
   const data = await response.json().catch(() => ({}))
   checkSessionLifetime(session.signal)
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith('/api/auth/')) {
-      if (path.startsWith('/shiloh/')) await checkSession(options.headers)
+    if (!session.epoch && response.status === 401 && !path.startsWith('/api/auth/')) {
+      if (path.startsWith('/shiloh/')) await recheckConsoleSession()
       else window.dispatchEvent(new CustomEvent('console:unauthorized'))
     }
     throw new ApiError(response.status, data)
@@ -124,8 +106,8 @@ export function imageUrl(path: string): string {
     url.searchParams.set('token', token)
   return `${url.pathname}${url.search}${url.hash}`
 }
-export function resetSession(identity?:ConsoleIdentity) {
-  switchSession(identity)
+export function resetSession(identity?:ConsoleIdentity, force = false) {
+  switchSession(identity, force)
   conversationBindings.reset()
   consoleQueries.clear(false)
 }
@@ -133,12 +115,5 @@ export function clearToken() {
   clearConsoleToken()
   resetSession()
 }
-export interface AuthState {
-  identity?:ConsoleIdentity
-  hasUser: boolean
-  setupTicketRequired?: boolean
-  username: string | null
-  tokenWorks: boolean
-  via?: string
-}
+export type { AuthState } from './consoleSession'
 export const authState = ref<AuthState | null>(null)

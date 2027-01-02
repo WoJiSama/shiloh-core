@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, defineAsyncComponent, inject, onMounted, onBeforeUnmount, ref } from 'vue'
+import { routerKey } from 'vue-router'
 import { NConfigProvider, NDialogProvider, NMessageProvider, NNotificationProvider, NGlobalStyle, darkTheme, zhCN, enUS, dateZhCN, dateEnUS } from 'naive-ui'
 import { useUiPreferences } from './shared-ui'
 import { naiveThemeOverrides } from './lib/theme'
 import { announceSessionChange,sessionChangeKey } from './lib/consoleSession'
+import { recheckConsoleSession } from './lib/transportFetch'
+import { useConsolePrivateRoute } from './lib/consolePrivateRoute'
+import { clearJarvisChatUser, jarvisChatUserKey, reconcileJarvisChatUser } from './lib/jarvisChatStorage'
 import { api, ApiError, authState, clearToken, resetSession, type AuthState } from './lib/api'
 import AuthPage from './pages/AuthPage.vue'
 import PageState from './components/PageState.vue'
@@ -11,6 +15,7 @@ import ConfigRestartBanner from './components/ConfigRestartBanner.vue'
 import ConfirmDialogHost from './components/ConfirmDialogHost.vue'
 import { workspace } from './lib/workspace'
 const AppShell = defineAsyncComponent(() => import('./components/AppShell.vue'))
+const reconcileRoute = useConsolePrivateRoute(inject(routerKey, null))
 const loading = ref(true),
   error = ref(''),
   tokenSessionDenied = ref(false)
@@ -22,16 +27,24 @@ const canEnterShell = computed(() =>
   Boolean(authState.value?.tokenWorks && authState.value?.hasUser && !tokenSessionDenied.value)
 )
 let generation=0
-async function boot() {
+async function boot(verified?: AuthState, previous = authState.value) {
   const attempt=++generation
   loading.value = true
   error.value = ''
   tokenSessionDenied.value = false
   try {
-    const state=await api<AuthState>('/api/auth/state')
+    const state=verified ?? await api<AuthState>('/api/auth/state', { cache: 'no-store' })
     if (generation!==attempt) return
-    resetSession(state.identity)
+    if (typeof state.hasUser !== 'boolean' || typeof state.tokenWorks !== 'boolean' ||
+        (state.username !== null && !state.username)) throw new Error('Invalid console state')
+    const changedUser = !!jarvisChatUserKey(previous) && jarvisChatUserKey(previous) !== jarvisChatUserKey(state)
+    if (changedUser) clearJarvisChatUser(previous)
+    const clearRoute = reconcileJarvisChatUser(state) || changedUser || !state.username
+    resetSession(state.identity, changedUser)
+    workspace.reset()
     authState.value=state
+    await reconcileRoute(!!state.username, clearRoute, () => attempt === generation)
+    if (generation!==attempt) return
     if (canEnterShell.value) {
       try {
         await workspace.load()
@@ -53,11 +66,14 @@ async function boot() {
   }
 }
 function expired() {
-  generation++
+  const attempt = ++generation
   loading.value=false
-  resetSession()
+  error.value=''
+  clearJarvisChatUser(authState.value)
+  resetSession(undefined, true)
   workspace.reset()
-  if (authState.value) authState.value = { ...authState.value, username: null, tokenWorks: false, identity:undefined }
+  if (authState.value) authState.value = { hasUser: authState.value.hasUser, username: null, tokenWorks: false }
+  void reconcileRoute(false, true, () => attempt === generation)
 }
 function changed() {
   announceSessionChange()
@@ -69,17 +85,19 @@ function loggedOut() {
 }
 function onStorage(event:StorageEvent) {
   if (event.key!==sessionChangeKey) return
-  expired()
-  void boot()
+  const previous = authState.value
+  resetSession(undefined, true)
+  workspace.reset()
+  // Drop live drafts and streams even if the other tab's new identity cannot be read yet.
+  authState.value = null
+  void boot(undefined, previous)
 }
-async function checkIdentity() {
+function checkIdentity() {
   if (loading.value || !authState.value?.identity) return
-  const previous=authState.value.identity.sessionEpoch
-  const state=await api<AuthState>('/api/auth/state').catch(()=>undefined)
-  if (state && previous===authState.value?.identity?.sessionEpoch && previous!==state.identity?.sessionEpoch) {
-    expired()
-    void boot()
-  }
+  void recheckConsoleSession()
+}
+function sessionUpdated(event: Event) {
+  void boot((event as CustomEvent<AuthState>).detail)
 }
 function toggleTheme() { setTheme(appearance.value === 'dark' ? 'light' : 'dark') }
 onMounted(() => {
@@ -87,11 +105,16 @@ onMounted(() => {
   boot()
   window.addEventListener('storage',onStorage)
   window.addEventListener('focus',checkIdentity)
+  window.addEventListener('online',checkIdentity)
+  window.addEventListener('console:session-updated', sessionUpdated)
   window.addEventListener('console:unauthorized', expired)
 })
 onBeforeUnmount(() => {
+  generation++
   window.removeEventListener('storage',onStorage)
   window.removeEventListener('focus',checkIdentity)
+  window.removeEventListener('online',checkIdentity)
+  window.removeEventListener('console:session-updated', sessionUpdated)
   window.removeEventListener('console:unauthorized', expired)
 })
 </script>
@@ -106,7 +129,7 @@ onBeforeUnmount(() => {
         ><NDialogProvider>
           <ConfigRestartBanner v-if="loading || error || workspace.mode.value !== 'standalone'" />
           <div v-if="loading || error" class="boot-state">
-            <PageState :loading="loading" :error="error" @retry="boot" />
+            <PageState :loading="loading" :error="error" @retry="boot()" />
           </div>
           <AppShell
             v-else-if="canEnterShell"

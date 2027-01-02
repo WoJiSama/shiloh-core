@@ -9,15 +9,24 @@ export interface ConsoleIdentity {
   grantGeneration:number
 }
 
+export interface AuthState {
+  identity?: ConsoleIdentity
+  hasUser: boolean
+  setupTicketRequired?: boolean
+  username: string | null
+  tokenWorks: boolean
+  via?: string
+}
+
 let lifetime = new AbortController()
 let key = ''
 let epoch = ''
 export function consoleSession() {
   return { key, epoch, signal:lifetime.signal }
 }
-export function switchSession(identity?:ConsoleIdentity) {
+export function switchSession(identity?:ConsoleIdentity, force = false) {
   const next = identity ? JSON.stringify([identity.tenantId,identity.userId,identity.sessionEpoch]) : ''
-  if (next===key) return false
+  if (!force && next===key) return false
   const previous=lifetime
   lifetime=new AbortController()
   epoch=identity?.sessionEpoch??''

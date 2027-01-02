@@ -1,6 +1,6 @@
-import { reactive, ref, watch } from 'vue'
-import { WEB_SESSION_ID_PATTERN } from '../../../plugin-sdk/contracts/jarvisWeb'
+import { getCurrentScope, onScopeDispose, reactive, ref, watch } from 'vue'
 import { authState } from './api'
+import { jarvisChatStorage, jarvisChatUserKey, validChatSessionId, type PendingChatTurn } from './jarvisChatStorage'
 import type {
   ActionRiskTier,
   JarvisApprovalReceipt,
@@ -137,39 +137,14 @@ export function appendLiveMessages(view: SessionView, ...messages: TimelineMessa
   if (overflow > 0) view.live.splice(0, overflow)
 }
 
-function authKey() {
-  const state = authState.value
-  if (state?.identity) {
-    const { tenantId, userId, sessionEpoch } = state.identity
-    return 'user:' + JSON.stringify([tenantId, userId, sessionEpoch])
-  }
-  if (state?.username) return `user:${state.username}`
-  if (state?.tokenWorks) {
-    try {
-      return `token:${localStorage.getItem('shiloh-console-token') ?? ''}`
-    } catch {
-      return 'token:'
-    }
-  }
-  return ''
-}
-
-function storedSelection(key: string) {
-  if (!key.startsWith('user:')) return defaultSession
-  try {
-    const id = sessionStorage.getItem(`shiloh-chat-selection:${key}`)
-    if (id && WEB_SESSION_ID_PATTERN.test(id)) return id
-  } catch {
-    /* The session remains available through the address when storage is blocked. */
-  }
-  return defaultSession
-}
-
-function createWorkspace(key: string) {
-  const selected = storedSelection(key)
+function createWorkspace(user: string) {
+  const lifetime = new AbortController()
+  const storage = jarvisChatStorage(user)
+  const selected = storage.selection() ?? defaultSession
   const activeSessionId = ref(selected)
   const sessionViews = reactive(new Map([[defaultSession, createSessionView()]]))
   if (selected !== defaultSession) sessionViews.set(selected, createSessionView())
+  const availableSessions = new Set([defaultSession])
   const knownSessions = reactive(new Map<string, JarvisSessionSummary>())
   const decisions = reactive(new Map<string, ApprovalDecision>())
   const streamedApprovals = reactive(new Map<string, ApprovalPreview>())
@@ -178,42 +153,72 @@ function createWorkspace(key: string) {
     onFlush: undefined as ((id: string) => void) | undefined
   }
   function select(id: string) {
+    if (lifetime.signal.aborted || !validChatSessionId(id) || id === activeSessionId.value) return
     if (!sessionViews.has(id)) sessionViews.set(id, createSessionView())
     activeSessionId.value = id
-    if (!key.startsWith('user:')) return
-    try {
-      sessionStorage.setItem(`shiloh-chat-selection:${key}`, id)
-    } catch {
-      /* Continue with the in-memory session and address. */
-    }
+    if (availableSessions.has(id)) storage.saveSelection(id)
   }
-  return { activeSessionId, sessionViews, knownSessions, decisions, streamedApprovals, streamRendering, select }
+  function rememberAvailableSession(id: string) {
+    if (lifetime.signal.aborted || !validChatSessionId(id) || availableSessions.has(id)) return
+    availableSessions.add(id)
+    if (activeSessionId.value === id) storage.saveSelection(id)
+  }
+  function forgetUnavailableSelection(id: string) {
+    if (!lifetime.signal.aborted && !availableSessions.has(id)) storage.forgetSelection(id)
+  }
+  function trackTurn(turn: PendingChatTurn) {
+    if (!lifetime.signal.aborted) storage.saveTurn(turn)
+  }
+  function finishTurn(clientTurnId: string) {
+    if (!lifetime.signal.aborted) storage.forgetTurn(clientTurnId)
+  }
+  function dispose() {
+    lifetime.abort()
+    streamRendering.onFlush = undefined
+    streamRendering.flushes.clear()
+    for (const view of sessionViews.values()) {
+      view.generation?.abort()
+      Object.assign(view, createSessionView(), {
+        recovery: undefined, classification: undefined, generation: undefined,
+        revision: undefined, scrollTop: undefined, title: undefined
+      })
+    }
+    sessionViews.clear()
+    sessionViews.set(defaultSession, createSessionView())
+    activeSessionId.value = defaultSession
+    knownSessions.clear()
+    decisions.clear()
+    streamedApprovals.clear()
+    availableSessions.clear()
+  }
+  return {
+    activeSessionId, sessionViews, knownSessions, decisions, streamedApprovals, streamRendering,
+    select, rememberAvailableSession, forgetUnavailableSelection, trackTurn, finishTurn,
+    pendingTurns: () => lifetime.signal.aborted ? [] : storage.pendingTurns(),
+    signal: lifetime.signal, dispose
+  }
 }
 
 let retained: ReturnType<typeof createWorkspace> | undefined
-let retainedKey = ''
 
-function clearWorkspace() {
-  for (const view of retained?.sessionViews.values() ?? []) view.generation?.abort()
-  retained = undefined
-  const key = retainedKey
-  retainedKey = ''
-  if (!key.startsWith('user:')) return
-  try {
-    sessionStorage.removeItem(`shiloh-chat-selection:${key}`)
-  } catch {
-    /* Access to storage is optional. */
-  }
+function workspaceKey() {
+  const identity = authState.value?.identity
+  if (identity) return JSON.stringify([identity.tenantId, identity.userId, identity.sessionEpoch])
+  return jarvisChatUserKey(authState.value)
 }
 
-watch(authKey, clearWorkspace, { flush: 'sync' })
+watch(workspaceKey, () => {
+  const previous = retained
+  retained = undefined
+  previous?.dispose()
+}, { flush: 'sync' })
 
 export function jarvisChatWorkspace() {
-  const key = authKey()
-  if (!key) return createWorkspace(key)
-  if (retainedKey !== key) clearWorkspace()
-  retainedKey = key
-  return (retained ??= createWorkspace(key))
+  const user = jarvisChatUserKey(authState.value)
+  if (user) return (retained ??= createWorkspace(user))
+  const workspace = createWorkspace('')
+  if (getCurrentScope()) onScopeDispose(workspace.dispose)
+  return workspace
 }
 
 function turnKey(message: TimelineMessage) {

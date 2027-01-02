@@ -5,10 +5,11 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JarvisChatPage from '../pages/JarvisChatPage.vue'
 import WorkspacePage from '../domains/workspace/index.vue'
-import { authState } from './api'
+import { authState, type AuthState } from './api'
 import { consoleQueries } from './consoleQueries'
 import type { JarvisChatMessageDto, JarvisSessionSummary } from './jarvisApi'
 import { appendLiveMessages, createSessionView, type TimelineMessage } from './jarvisChatState'
+import { clearJarvisChatUser, jarvisChatStorage, jarvisChatUserKey, reconcileJarvisChatUser } from './jarvisChatStorage'
 import * as markdown from './jarvisMarkdown'
 
 function liveStream() {
@@ -663,6 +664,7 @@ describe('Web chat continuity', () => {
 })
 
 it('continues a workspace transcript in chat and sends using the saved persona and revision', async () => {
+  authState.value = { hasUser: true, username: 'draft-transfer', tokenWorks: false }
   const id = 'ws-review'
   let current = { sessionId: id, title: 'Review workspace', personaId: 'review', revision: 1, focusDeviceId: null }
   const roles = [{ personaId: 'review', name: 'Reviewer' }, { personaId: 'default', name: 'Hespera' }]
@@ -702,8 +704,13 @@ it('continues a workspace transcript in chat and sends using the saved persona a
   await vi.waitFor(() => expect(wrapper.text()).toContain('Stored workspace history'))
   const chatPath = wrapper.get('a[href^="/workspace/chat"]').attributes('href')!
   expect(chatPath).toBe('/workspace/chat?session=' + id)
+  expect(wrapper.get('[data-testid="workspace-attachments"]').attributes('href')).toBe(chatPath)
+  expect(wrapper.get('[data-testid="workspace-readiness"]').attributes('data-tone')).toBe('warn')
+  await wrapper.get('.workspace-composer-input').setValue('Unsent workspace draft')
   await router.push(chatPath)
   await vi.waitFor(() => expect(wrapper.text()).toContain('Stored workspace history'))
+  expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('Unsent workspace draft')
+  expect(JSON.stringify(sessionStorage)).not.toContain('Unsent workspace draft')
   const selector = wrapper.findAllComponents(NSelect).find(component => component.attributes('class')?.includes('session-persona'))
   expect(selector?.props('value')).toBe('review')
   selector?.vm.$emit('update:value', 'default')
@@ -725,3 +732,167 @@ it('continues a workspace transcript in chat and sends using the saved persona a
     expect(wrapper.get<HTMLSelectElement>('.workspace-chat select').element.value).toBe('default')
   })
 })
+
+function sessionLogin(userId: string, sessionEpoch = 'initial'): AuthState {
+  return {
+    hasUser: true, username: userId, tokenWorks: false,
+    identity: { tenantId: 'chat-tenant', userId, sessionEpoch, role: 'member', capabilities: [], policyRevision: 1, grantGeneration: 1 }
+  }
+}
+
+function conversationRouter() {
+  const empty = { render: () => null }
+  return createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/workspace', component: WorkspacePage },
+    { path: '/workspace/chat', component: JarvisChatPage },
+    ...['/models', '/devices', '/personas', '/memory', '/projects', '/system'].map(path => ({ path, component: empty })),
+  ] })
+}
+
+it('restores an older selection on both pages and preserves query and history when switching', async () => {
+  const login = sessionLogin('route-selection')
+  reconcileJarvisChatUser(login)
+  authState.value = login
+  cleanups.push(() => clearJarvisChatUser(login))
+  const storage = jarvisChatStorage(jarvisChatUserKey(login))
+  const recent = Array.from({ length: 100 }, (_, index) => ({
+    sessionId: 'recent-' + index, title: 'Recent chat ' + index, personaId: 'default', revision: 0, focusDeviceId: null
+  }))
+  const older = 'older-than-recent'
+  storage.saveSelection(older)
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request) => {
+    const { pathname } = url(request)
+    calls.push(pathname)
+    if (pathname === '/api/workspace-sessions') {
+      return Response.json({ roles: [{ personaId: 'default', name: 'Hespera' }], sessions: recent, devices: [] })
+    }
+    if (pathname === '/api/jarvis/sessions') {
+      return Response.json({ sessions: recent.map(item => summary(item.sessionId, item.title)), nextCursor: 'older' })
+    }
+    if (pathname.endsWith('/messages')) {
+      const id = pathname.split('/').at(-2)!
+      return Response.json({ session: summary(id, id), personaId: 'default', bindingRevision: 0,
+        messages: [message(1, 'History of ' + id)], revision: 1 })
+    }
+    return noRecords(pathname)
+  }))
+  const router = conversationRouter()
+  await router.push({ path: '/workspace', query: { session: ['invalid', 'duplicate'], projectId: 'work-1' } })
+  const wrapper = mount(NMessageProvider, { slots: { default: () => h(RouterView) }, global: { plugins: [router] } })
+  cleanups.push(() => wrapper.unmount())
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: older, projectId: 'work-1' }))
+  await vi.waitFor(() => expect(wrapper.text()).toContain('History of ' + older))
+  expect(calls).toContain('/api/jarvis/sessions/' + older + '/messages')
+  expect(storage.selection()).toBe(older)
+
+  await wrapper.get('.domain-list-item').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.query).toEqual({ session: 'recent-0', projectId: 'work-1' }))
+  router.back()
+  await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe(older))
+  router.forward()
+  await vi.waitFor(() => expect(router.currentRoute.value.query.session).toBe('recent-0'))
+
+  const chatLink = wrapper.get('[data-testid="workspace-attachments"]').attributes('href')!
+  expect(router.resolve(chatLink).query).toEqual({ session: 'recent-0', projectId: 'work-1' })
+  await router.push({ path: '/workspace/chat', query: { session: older, projectId: 'work-1' } })
+  await vi.waitFor(() => expect(wrapper.text()).toContain('History of ' + older))
+  expect(storage.selection()).toBe(older)
+  const workspaceLink = wrapper.get('a[href^="/workspace?"]').attributes('href')!
+  expect(router.resolve(workspaceLink).query).toEqual({ session: older, projectId: 'work-1' })
+})
+
+it.each([['chat', 'workspace'], ['workspace', 'chat']] as const)(
+  'looks up the original %s turn after a restart into %s without replaying the request', async (source, destination) => {
+    const login = sessionLogin('restart-from-' + source)
+    reconcileJarvisChatUser(login)
+    authState.value = login
+    cleanups.push(() => clearJarvisChatUser(login))
+    const storage = jarvisChatStorage(jarvisChatUserKey(login))
+    const sessionId = 'ws-restarting'
+    const binding = { sessionId, personaId: 'default', title: 'Recovering session', revision: 1, focusDeviceId: null }
+    const item = { ...summary(sessionId, binding.title), personaId: binding.personaId, bindingRevision: binding.revision }
+    const chat = liveStream()
+    const sent: Array<{ sessionId: string; clientTurnId: string; text: string; attachments?: unknown[] }> = []
+    const statusReads: string[] = []
+    let status: 'inflight' | 'complete' = 'inflight'
+    let originalSignal: AbortSignal | undefined
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (request, init) => {
+      const { pathname } = url(request)
+      if (pathname === '/api/workspace-sessions') return Response.json({
+        roles: [{ personaId: 'default', name: 'Hespera' }], sessions: [binding], devices: [], canCreateRoles: true
+      })
+      if (pathname === '/api/account-pool') return Response.json({ managedBy: 'platform', chatReady: true, entries: [] })
+      if (pathname === '/api/jarvis/workspace') return Response.json({ attachmentProfile: 'standard', turnStatus: true })
+      if (pathname === '/api/jarvis/sessions') return Response.json({ sessions: [item] })
+      if (pathname === '/api/jarvis/sessions/' + sessionId + '/messages') return Response.json({
+        session: item, personaId: binding.personaId, bindingRevision: binding.revision,
+        messages: status === 'complete' ? [message(1, 'Saved response after restart')] : [], revision: 1
+      })
+      if (pathname.includes('/turns/')) {
+        statusReads.push(pathname)
+        return Response.json({ clientTurnId: sent[0]?.clientTurnId, state: status, retryable: false })
+      }
+      if (pathname === '/api/jarvis/chat/stream') {
+        sent.push(JSON.parse(String(init?.body)))
+        originalSignal = init?.signal ?? undefined
+        return chat.response
+      }
+      return noRecords(pathname)
+    }))
+    const sourceRouter = conversationRouter()
+    await sourceRouter.push({ path: source === 'chat' ? '/workspace/chat' : '/workspace', query: { session: sessionId } })
+    const original = mount(NMessageProvider, {
+      slots: { default: () => h(RouterView) }, global: { plugins: [sourceRouter] }
+    })
+    let mounted = true
+    const unmount = () => { if (mounted) { original.unmount(); mounted = false } }
+    cleanups.push(unmount)
+    const originalForm = source === 'chat' ? 'form.composer' : 'article form.domain-stack'
+    await vi.waitFor(() => expect(storage.selection()).toBe(sessionId))
+    await vi.waitFor(() => expect(original.find(originalForm + ' textarea').exists()).toBe(true))
+    if (source === 'chat') {
+      const picker = original.get('input[type="file"]')
+      Object.defineProperty(picker.element, 'files', { value: [new File(['private report body'], 'private-report.txt')] })
+      await picker.trigger('change')
+      await vi.waitFor(() => expect(original.get('.composer-attachments').text()).toMatch(/全文|Full text/u))
+    }
+    await original.get(originalForm + ' textarea').setValue('Private original message')
+    await original.get(originalForm).trigger('submit')
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect(storage.pendingTurns()).toEqual([{
+      sessionId, clientTurnId: sent[0]!.clientTurnId, createdAt: expect.any(Number)
+    }])
+    const storageValues = Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i)!))
+    expect(storageValues.join(' ')).not.toMatch(/Private original message|private-report\.txt|private report body/u)
+    if (source === 'workspace') {
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      await sourceRouter.push('/workspace?session=default')
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(sourceRouter.currentRoute.value.query.session).toBe(sessionId)
+    }
+
+    unmount()
+    authState.value = sessionLogin(login.username!, 'after-restart')
+    expect(originalSignal?.aborted).toBe(true)
+    const restartedRouter = conversationRouter()
+    await restartedRouter.push(destination === 'chat' ? '/workspace/chat' : '/workspace')
+    const restarted = mount(NMessageProvider, {
+      slots: { default: () => h(RouterView) }, global: { plugins: [restartedRouter] }
+    })
+    cleanups.push(() => restarted.unmount())
+    const statusPath = '/api/jarvis/sessions/' + sessionId + '/turns/' + sent[0]!.clientTurnId
+    await vi.waitFor(() => expect(statusReads).toEqual([statusPath]))
+    await vi.waitFor(() => expect(restarted.text()).toMatch(/此请求仍在处理|This turn is still running/u))
+    expect(restartedRouter.currentRoute.value.query.session).toBe(sessionId)
+    expect(restarted.get<HTMLTextAreaElement>('textarea').element.value).toBe('')
+    expect(restarted.text()).not.toMatch(/重试上一条消息|Retry the same message|private-report/u)
+    expect(sent).toHaveLength(1)
+
+    status = 'complete'
+    await restarted.findAll('button').find(button => /查询发送状态|Check turn status/u.test(button.text()))!.trigger('click')
+    await vi.waitFor(() => expect(restarted.text()).toContain('Saved response after restart'))
+    expect(storage.pendingTurns()).toEqual([])
+    expect(sent).toHaveLength(1)
+  }
+)

@@ -3,6 +3,7 @@ import { defineComponent, h } from 'vue'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { api } from './api'
 import { errorText, useAccountActions, useOpsResource } from './operations'
+import { useUiPreferences } from '../shared-ui/preferences'
 
 const { warning } = vi.hoisted(() => ({ warning: vi.fn() }))
 vi.mock('./api', () => ({ api: vi.fn() }))
@@ -44,6 +45,27 @@ it('translates raw console errors and preserves existing descriptions', () => {
 })
 
 describe('operations request lifecycle', () => {
+  it('translates an already displayed permission error without repeating the request', async () => {
+    const preferences = useUiPreferences()
+    const original = preferences.locale.value
+    const fetcher = vi.fn().mockRejectedValue(new Error('forbidden'))
+    const wrapper = mount(defineComponent({
+      setup() {
+        const resource = useOpsResource(fetcher)
+        return () => h('div', resource.error.value)
+      }
+    }))
+    wrappers.push(wrapper)
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('当前账号无权执行此操作')
+      preferences.setLocale('en-US')
+      await flushPromises()
+      expect(wrapper.text()).toContain('permission')
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    } finally { preferences.setLocale(original) }
+  })
+
   it('aborts an unmounted page and ignores a slow response even when the transport resolves', async () => {
     let finish!: (value: string) => void
     let signal!: AbortSignal

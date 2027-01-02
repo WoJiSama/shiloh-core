@@ -2,6 +2,8 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shal
 import { useDialog } from 'naive-ui'
 import { api } from './api'
 import { containerLabel } from './identities'
+import { translatePublicMessage } from '../shared-ui/i18n'
+import { useUiPreferences } from '../shared-ui/preferences'
 
 export interface Account {
   container: string
@@ -101,6 +103,19 @@ const httpStatusPattern = /^(?:HTTP\s*)?([45]\d{2})(?:\s+[A-Za-z][A-Za-z\s-]*)?$
 export function errorText(error: unknown) {
   const name = error instanceof Error ? error.name : ''
   const message = (error instanceof Error ? error.message : String(error ?? '')).trim()
+  if (useUiPreferences().locale.value === 'en-US') {
+    if (name === 'AbortError' || name === 'TimeoutError' || timeoutErrorPattern.test(message)) {
+      return 'The request timed out. Check the connection and try again.'
+    }
+    if (networkErrorPattern.test(message)) return 'Could not connect to the service. Check your connection and try again.'
+    const status = httpStatusPattern.exec(message)?.[1]
+    if (status) return translatePublicMessage('en-US', { code: 'status', params: { status } })
+    const alternateCodes: Record<string, string> = {
+      permission_denied: 'forbidden', session_expired: 'unauthorized', version_conflict: 'conflict',
+      service_unavailable: 'unavailable', forbidden_text: 'validation_error',
+    }
+    return translatePublicMessage('en-US', { code: Object.hasOwn(alternateCodes, message) ? alternateCodes[message]! : message })
+  }
   if (!message) {
     if (name === 'AbortError' || name === 'TimeoutError') return '请求超时，请检查网络连接后重试。'
     return '操作未完成，请稍后重试。'
@@ -133,7 +148,8 @@ export function count(value: number | undefined) {
 export function useOpsResource<T>(fetcher: (signal: AbortSignal) => Promise<T>, intervalMs = 0) {
   const data = shallowRef<T | null>(null)
   const loading = ref(false)
-  const error = ref('')
+  const failure = shallowRef<unknown>()
+  const error = computed(() => failure.value === undefined ? '' : errorText(failure.value))
   const updatedAt = ref('')
   let mounted = false
   let active = true
@@ -149,14 +165,14 @@ export function useOpsResource<T>(fetcher: (signal: AbortSignal) => Promise<T>, 
       const result = await fetcher(controller.signal)
       if (!mounted || !active || ticket !== sequence) return
       data.value = result
-      error.value = ''
+      failure.value = undefined
       updatedAt.value = new Date().toLocaleTimeString('zh-CN', {
         hour: '2-digit',
         minute: '2-digit'
       })
     } catch (cause) {
       if (mounted && active && ticket === sequence && !controller?.signal.aborted)
-        error.value = errorText(cause)
+        failure.value = cause ?? null
     } finally {
       if (mounted && active && ticket === sequence) loading.value = false
     }
@@ -196,7 +212,7 @@ export function useOpsResource<T>(fetcher: (signal: AbortSignal) => Promise<T>, 
   function reset() {
     cancel()
     data.value = null
-    error.value = ''
+    failure.value = undefined
     updatedAt.value = ''
     void refresh()
   }

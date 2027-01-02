@@ -19,6 +19,7 @@ export function createJarvisTransport({
   missingStreamMessage = '实时连接暂时中断，请重试'
 } = {}) {
   async function request(path: string, init: RequestInit = {}, fetchImpl: typeof fetch = fetch) {
+    const session = consoleSession()
     const headers = new Headers(init.headers)
     if (!headers.has('accept')) headers.set('accept', 'application/json')
 
@@ -31,7 +32,8 @@ export function createJarvisTransport({
     if (response.ok) return response
 
     const data: unknown = await response.json().catch(() => undefined)
-    if (response.status === 401 && typeof window !== 'undefined' &&
+    checkSessionLifetime(session.signal)
+    if (!session.epoch && response.status === 401 && typeof window !== 'undefined' &&
         (announceUnauthorizedAfterAbort || !init.signal?.aborted)) {
       window.dispatchEvent(new CustomEvent('console:unauthorized'))
     }
