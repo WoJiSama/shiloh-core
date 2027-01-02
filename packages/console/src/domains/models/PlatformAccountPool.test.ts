@@ -1,8 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
+import { ApiError } from '../../lib/api'
+import { consoleQueries } from '../../lib/consoleQueries'
 import PlatformAccountPool from './PlatformAccountPool.vue'
-import { accountPoolPath, accountPoolTag, aliasText, readAliases, type AccountPoolSnapshot } from './platformAccounts'
+import { poolTag } from './pool'
+import {
+  accountPoolPath, accountPoolTag, aliasText, readAliases, type AccountChannel, type AccountPoolSnapshot,
+  type CliInventoryItem, type ManagedChange, type ManagedResult,
+} from './platformAccounts'
 
 const transport = vi.hoisted(() => ({ query: vi.fn(), mutate: vi.fn() }))
 vi.mock('../../lib/consoleTransport', () => ({ consoleTransport: transport }))
@@ -325,5 +331,190 @@ it('groups channels under capability slots, highlights unconfigured slots, and o
     await wrapper.get('[data-testid="model-slot-tools.images.generation"] [data-testid="pool-channel-card"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="pool-channel-drawer"]').text()).toContain('Default config key')
+  } finally { wrapper.unmount() }
+})
+
+const managedSlot = 'semanticMemory.rerank' as const
+const managedChannel = {
+  channelId: 'shared-v1:test-channel', track: 'api', provider: 'openai', slot: managedSlot, source: 'web',
+  baseUrl: 'https://provider.example/v1', model: 'managed-ranker', aliases: { [managedSlot]: 'managed-ranker' },
+  enabled: true, priority: 2, weight: 3, credentialConfigured: true, revision: 1,
+  canEditEndpoint: true, canProbe: true, canToggle: true, canDelete: true, effectiveState: 'configured',
+} satisfies Extract<AccountChannel, { track: 'api' }>
+const managedData: AccountPoolSnapshot = {
+  ...data, channels: [], keys: [],
+  management: { sharedSlots: true, cliInventory: true, cliChannels: true },
+  slotCapabilities: [{ slot: managedSlot, canCreate: true, runtimeSupported: false, policyEnabled: true, supportsMultiple: true }],
+}
+
+function managementTransport(initial: AccountPoolSnapshot, update: (input: ManagedChange, current: AccountPoolSnapshot) => {
+  result: ManagedResult; snapshot: AccountPoolSnapshot
+}) {
+  let current = initial
+  transport.query.mockImplementation(async () => current)
+  transport.mutate.mockImplementation(async (_path: string, request: RequestInit, tags: readonly string[]) => {
+    const { result, snapshot } = update(JSON.parse(String(request.body)), current)
+    current = snapshot
+    consoleQueries.invalidate(tags)
+    return result
+  })
+  return (snapshot: AccountPoolSnapshot) => { current = snapshot }
+}
+
+it('saves a missing slot through the management drawer and refreshes the group before running a credential check', async () => {
+  const { channelId, revision } = managedChannel
+  managementTransport(managedData, (input, current) => {
+    if (input.action === 'slot-save') {
+      return { result: { ok: true, channelId, revision }, snapshot: { ...current, channels: [managedChannel] } }
+    }
+    if (input.action === 'slot-test') {
+      return { result: { ok: true, channelId, revision, reachable: true, modelListed: null, latencyMs: 17 }, snapshot: current }
+    }
+    throw new Error('Unexpected shared channel action')
+  })
+  const invalidate = vi.fn()
+  const unsubscribe = consoleQueries.subscribe(invalidate)
+  const wrapper = mount(PlatformAccountPool, { attachTo: document.body })
+  const slot = () => wrapper.get(`[data-testid="model-slot-${managedSlot}"]`)
+  const secret = 'synthetic-shared-provider-secret'
+  try {
+    await flushPromises()
+    expect(slot().attributes('data-slot-status')).toBe('missing')
+    expect(slot().text()).toContain('The host does not use it for requests yet.')
+    await slot().findAll('button').find(button => button.text() === 'Configure now')!.trigger('click')
+    const drawer = wrapper.get('[data-testid="pool-slot-guide-drawer"]')
+    await drawer.get('input[name="baseUrl"]').setValue(managedChannel.baseUrl)
+    await drawer.get('input[name="model"]').setValue(managedChannel.model)
+    await drawer.get('input[name="priority"]').setValue(String(managedChannel.priority))
+    await drawer.get('input[name="weight"]').setValue(String(managedChannel.weight))
+    await drawer.get('input[name="apiKey"]').setValue(secret)
+    await drawer.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(transport.mutate).toHaveBeenNthCalledWith(1, accountPoolPath, expect.objectContaining({ method: 'POST' }), [accountPoolTag, poolTag])
+    expect(JSON.parse(transport.mutate.mock.calls[0]![1].body)).toEqual({
+      action: 'slot-save', slot: managedSlot, baseUrl: managedChannel.baseUrl, model: managedChannel.model, apiKey: secret,
+      enabled: true, priority: managedChannel.priority, weight: managedChannel.weight, expectedRevision: 0,
+      requestId: expect.stringMatching(/^[a-f0-9-]{36}$/u),
+    })
+    expect(invalidate).toHaveBeenCalledWith([accountPoolTag, poolTag])
+    expect(transport.query).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="pool-slot-guide-drawer"]').exists()).toBe(false)
+    expect(slot().attributes('data-slot-status')).toBe('configured')
+    expect(slot().text()).toContain(managedChannel.model)
+    expect(wrapper.html()).not.toContain(secret)
+
+    await slot().get('[data-testid="pool-channel-card"]').trigger('click')
+    const details = wrapper.get('[data-testid="managed-channel"]')
+    await details.findAll('button').find(button => button.text() === 'Check connection')!.trigger('click')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[1]![1].body)).toEqual({ action: 'slot-test', channelId, expectedRevision: revision })
+    expect(details.get('[role="status"]').text()).toContain('Provider catalog could not be verified · 17 ms')
+    expect(transport.query).toHaveBeenCalledTimes(3)
+  } finally { wrapper.unmount(); unsubscribe() }
+})
+
+it('refreshes after a conflict and requires reopening the shared editor to submit the latest revision', async () => {
+  const { channelId, revision } = managedChannel
+  const refreshed = { ...managedChannel, model: 'concurrent-model', revision: revision + 1 }
+  transport.query.mockResolvedValueOnce({ ...managedData, channels: [managedChannel] })
+    .mockResolvedValue({ ...managedData, channels: [refreshed] })
+  transport.mutate.mockRejectedValueOnce(new ApiError(409, { code: 'conflict' }))
+    .mockResolvedValue({ ok: true, channelId, revision: refreshed.revision + 1 })
+  const invalidate = vi.fn()
+  const unsubscribe = consoleQueries.subscribe(invalidate)
+  const wrapper = mount(PlatformAccountPool, { attachTo: document.body })
+  const open = async () => {
+    await wrapper.get(`[data-testid="model-slot-${managedSlot}"] [data-testid="pool-channel-card"]`).trigger('click')
+    await wrapper.get('[data-testid="managed-channel"]').findAll('button')
+      .find(button => button.text() === 'Edit configuration')!.trigger('click')
+    return wrapper.get('[data-testid="pool-slot-guide-drawer"]')
+  }
+  try {
+    await flushPromises()
+    const editor = await open()
+    await editor.get('input[name="model"]').setValue('unsaved-model')
+    await editor.get('form').trigger('submit')
+    await flushPromises()
+    expect(transport.query).toHaveBeenCalledTimes(2)
+    expect(invalidate).toHaveBeenCalledWith([accountPoolTag, poolTag])
+    expect(JSON.parse(transport.mutate.mock.calls[0]![1].body)).toEqual({
+      action: 'slot-save', channelId, slot: managedSlot, baseUrl: managedChannel.baseUrl, model: 'unsaved-model',
+      aliases: [], enabled: true, priority: managedChannel.priority, weight: managedChannel.weight, expectedRevision: revision,
+    })
+    expect(editor.get('input[name="model"]').element).toHaveProperty('value', 'unsaved-model')
+    expect(editor.get('[role="alert"]').text()).toContain('The channel changed while you were editing.')
+    await editor.get('form').trigger('submit')
+    expect(transport.mutate).toHaveBeenCalledTimes(1)
+    await editor.get('button[aria-label="Close"]').trigger('click')
+
+    const reopened = await open()
+    expect(reopened.get('input[name="model"]').element).toHaveProperty('value', refreshed.model)
+    await reopened.get('input[name="model"]').setValue('reviewed-model')
+    await reopened.get('form').trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[1]![1].body)).toMatchObject({
+      action: 'slot-save', channelId, model: 'reviewed-model', expectedRevision: refreshed.revision,
+    })
+  } finally { wrapper.unmount(); unsubscribe() }
+})
+
+it('registers an approved offline CLI binding, uses its refreshed revision for routing, and hides management after owner access is lost', async () => {
+  const item: CliInventoryItem = {
+    bindingId: 'cli-binding:managed-fixture', source: 'paired-device', adapter: 'codex', deviceId: 'opaque-device-id',
+    deviceLabel: 'Studio laptop', workspaceLabel: 'Team workspace', profileLabel: 'Review profile',
+    permissions: { readOnly: true, controlledWrite: false }, online: false, busy: null,
+    workflowReady: false, canBind: true, blockedReason: 'device_offline',
+  }
+  const channel: Extract<AccountChannel, { track: 'cli' }> = {
+    channelId: 'cli-v1:test-channel', bindingId: item.bindingId, deviceId: item.deviceId, profileId: 'opaque-profile-id',
+    source: 'web', provider: item.adapter, track: 'cli', enabled: false, priority: 0, weight: 1,
+    revision: 1, canToggle: false, canDelete: true, bindingAvailable: false,
+  }
+  const setSnapshot = managementTransport({ ...managedData, cliInventory: [item] }, (input, current) => {
+    if (input.action === 'add-cli-channel') {
+      return { result: { ok: true, channelId: channel.channelId, revision: 1 }, snapshot: { ...current, channels: [channel] } }
+    }
+    if (input.action === 'channel-route') {
+      return { result: { ok: true, channelId: channel.channelId, revision: 2 },
+        snapshot: { ...current, channels: [{ ...channel, priority: input.priority, weight: input.weight, revision: 2 }] } }
+    }
+    throw new Error('Unexpected CLI channel action')
+  })
+  const wrapper = mount(PlatformAccountPool)
+  try {
+    await flushPromises()
+    await wrapper.findAll('button[role="tab"]').find(tab => tab.text().includes('CLI channels'))!.trigger('click')
+    expect(wrapper.get('[data-testid="pool-cli-inventory"]').text()).toContain(item.deviceLabel)
+    await wrapper.findAll('button').find(button => button.text() === 'Register channel')!.trigger('click')
+    const register = wrapper.get('[data-testid="pool-cli-register-form"]')
+    await register.get('select').setValue(item.bindingId)
+    expect(register.get('input[name="enabled"]').element).toHaveProperty('disabled', true)
+    await register.trigger('submit')
+    await flushPromises()
+    expect(transport.mutate).toHaveBeenNthCalledWith(1, accountPoolPath, expect.objectContaining({ method: 'POST' }), [accountPoolTag, poolTag])
+    expect(JSON.parse(transport.mutate.mock.calls[0]![1].body)).toEqual({ action: 'add-cli-channel', bindingId: item.bindingId,
+      enabled: false, priority: 0, weight: 1, expectedRevision: 0 })
+
+    const registration = wrapper.get('[data-testid="pool-cli-channel"]')
+    expect(registration.text()).toContain(item.profileLabel)
+    expect(registration.text()).not.toMatch(/opaque-device-id|opaque-profile-id|cli-v1:test-channel/u)
+    await registration.findAll('button').find(button => button.text() === 'Edit routing')!.trigger('click')
+    const route = registration.get('[data-testid="pool-cli-route-form"]')
+    await route.get('input[name="weight"]').setValue('6')
+    await route.trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(transport.mutate.mock.calls[1]![1].body)).toEqual({ action: 'channel-route', channelId: channel.channelId,
+      expectedRevision: 1, priority: 0, weight: 6 })
+    expect(transport.query).toHaveBeenCalledTimes(3)
+
+    setSnapshot({ ...managedData, canManagePublic: false })
+    await wrapper.findAll('button').find(button => button.text() === 'Refresh environments')!.trigger('click')
+    await flushPromises()
+    expect(transport.query).toHaveBeenCalledTimes(4)
+    expect(wrapper.find('[data-testid="pool-cli-inventory"]').exists()).toBe(false)
+    expect(wrapper.findAll('button[role="tab"]').some(tab => tab.text().includes('CLI channels'))).toBe(false)
+    expect(wrapper.text()).not.toContain('Configure now')
+    expect(transport.mutate).toHaveBeenCalledTimes(2)
   } finally { wrapper.unmount() }
 })

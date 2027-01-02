@@ -13,6 +13,10 @@ import {
   X,
 } from 'lucide-vue-next'
 import { ApiError } from '../../lib/api'
+import { consoleQueries } from '../../lib/consoleQueries'
+import { poolTag } from './pool'
+import SharedSlotDrawer from './SharedSlotDrawer.vue'
+import CliChannelPanel from './CliChannelPanel.vue'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import {
@@ -29,6 +33,8 @@ import {
   type AccountPoolSnapshot,
   type ChannelCategoryId,
   type KnownModelSlot,
+  type ManagedChange,
+  type ManagedResult,
   type ModelSlotSpec,
   type SlotCategoryId,
 } from './platformAccounts'
@@ -39,6 +45,26 @@ const { data, loading, error, refresh } = useDomainResource<AccountPoolSnapshot>
 
 const copy = {
   'zh-CN': {
+    configureNow: '立即配置',
+    selectSlot: '选择需要配置的能力',
+    useHost: '绑定已有服务',
+    useWeb: '直接填写服务地址',
+    editEndpoint: '编辑配置',
+    configuredOnly: '已配置',
+    limited: '当前可保存和检测连接，尚未用于实际请求。',
+    policyOff: '宿主尚未允许此服务处理数据。',
+    missingCredential: '密钥不可用',
+    sharedKey: '共享密钥',
+    sharedAccount: '共享渠道',
+    web: '网页配置',
+    deleteChannel: '删除渠道',
+    deleteConfirm: '删除此渠道和保存的密钥？历史用量将保留。',
+    testConnection: '检测连接',
+    notReached: '未能验证连接，请检查地址和密钥。',
+    listed: '已连接，目录中有此模型',
+    unlisted: '已连接，目录中未找到此模型',
+    unknownList: '无法确认供应商的模型目录',
+    conflict: '配置已更新，请检查最新内容后再操作。',
     addChannel: '添加渠道',
     addChannelFor: '为「{slot}」添加渠道',
     addBackup: '添加备用',
@@ -148,6 +174,26 @@ const copy = {
     recommendPrefix: '推荐：',
   },
   en: {
+    configureNow: 'Configure now',
+    selectSlot: 'Choose a capability',
+    useHost: 'Bind existing service',
+    useWeb: 'Enter a new service address',
+    editEndpoint: 'Edit configuration',
+    configuredOnly: 'Configured',
+    limited: 'You can save and check this connection. The host does not use it for requests yet.',
+    policyOff: 'The host has not allowed this service to process data.',
+    missingCredential: 'Key unavailable',
+    sharedKey: 'Shared key',
+    sharedAccount: 'Shared channel',
+    web: 'Web configuration',
+    deleteChannel: 'Delete channel',
+    deleteConfirm: 'Delete this channel and its saved key? Usage history will be retained.',
+    testConnection: 'Check connection',
+    notReached: 'Connection could not be verified. Check the address and key.',
+    listed: 'Connected. Model found in the catalog',
+    unlisted: 'Connected. Model missing from the catalog',
+    unknownList: 'Provider catalog could not be verified',
+    conflict: 'The configuration changed. Review the latest values before trying again.',
     addChannel: 'Add channel',
     addChannelFor: 'Add channel for “{slot}”',
     addBackup: 'Add backup',
@@ -304,12 +350,12 @@ const slotCopy: Record<'zh-CN' | 'en', Record<KnownModelSlot, SlotCopyEntry>> = 
     'semanticMemory.embedding': {
       name: '记忆向量化',
       purpose: '将记忆与查询转为向量，实现按语义召回历史记忆。',
-      tier: '文本向量接口（需以 /embeddings 结尾）',
+      tier: '支持文本向量的服务，填写基础地址即可',
     },
     'semanticMemory.rerank': {
       name: '记忆重排',
       purpose: '对向量召回的候选记忆按相关性进行二次排序。',
-      tier: '重排接口（需以 /rerank 结尾，依赖向量化）',
+      tier: '支持重排的服务，需配合文本向量使用',
     },
     personMemoryExtraction: {
       name: '个人记忆提取',
@@ -366,12 +412,12 @@ const slotCopy: Record<'zh-CN' | 'en', Record<KnownModelSlot, SlotCopyEntry>> = 
     'semanticMemory.embedding': {
       name: 'Memory embedding',
       purpose: 'Embeds memories and queries for semantic recall.',
-      tier: 'Embedding API ending with /embeddings',
+      tier: 'Base address of an embedding service',
     },
     'semanticMemory.rerank': {
       name: 'Memory rerank',
       purpose: 'Re-ranks semantic search candidates by relevance.',
-      tier: 'Rerank API ending with /rerank (needs embedding)',
+      tier: 'Base address of a reranking service, used with embeddings',
     },
     personMemoryExtraction: {
       name: 'Personal memory extraction',
@@ -427,6 +473,13 @@ const statusFilter = ref<SlotStatusFilter>('all')
 const searchText = ref('')
 const inspectedChannelId = ref('')
 const guidedSlotId = ref<KnownModelSlot | ''>('')
+const managedDraft = shallowRef<Extract<AccountChannel, { track: 'api' }>>()
+const deleting = shallowRef<{ channelId: string; revision: number }>()
+const tested = shallowRef<ManagedResult>()
+const capabilityFor = (id: KnownModelSlot) => data.value?.slotCapabilities?.find(row => row.slot === id)
+const webEnabled = computed(() => data.value?.canManagePublic && data.value.management?.sharedSlots)
+const pickingSlot = ref(false)
+const chosenSlot = ref<KnownModelSlot>('model')
 const addingForSlot = ref<KnownModelSlot | ''>('')
 
 function categoryLabel(id: ChannelCategoryId) {
@@ -476,7 +529,9 @@ function formatChannelMeta(channel: Extract<AccountChannel, { track: 'api' }>) {
     const colon = locale.value === 'zh-CN' ? '：' : ': '
     subtitleParts.push(`${labels.value.aliasLabel}${colon}${info.extraAliases.join(sep)}`)
   }
-  if (!info.isAutoChannel) {
+  if (channel.source === 'web') {
+    subtitleParts.push(labels.value.web)
+  } else if (!info.isAutoChannel && !channel.channelId.startsWith('shared-v1:')) {
     subtitleParts.push(`${labels.value.techId} ${channel.channelId}`)
   }
   const routeRole = channel.priority === 0
@@ -493,6 +548,7 @@ function formatChannelMeta(channel: Extract<AccountChannel, { track: 'api' }>) {
 }
 
 function keyDisplayName(key: AccountKey) {
+  if (key.keyId === 'shared-model-key') return labels.value.sharedKey
   if (key.keyId === 'legacy-v8') return labels.value.defaultKey
   return `${labels.value.key} ${key.keyId}`
 }
@@ -511,7 +567,8 @@ const newChannel = ref(blankChannel())
 const newKey = ref<{ channelId: string; keyId: string; credentialRef: string }>()
 const editing = ref<{ channel: AccountChannel; priority: number; weight: number; aliases: string }>()
 const keysFor = (channel: AccountChannel) => data.value?.keys.filter((key) => key.channelId === channel.channelId) ?? []
-const canRoute = (channel: AccountChannel) => !!data.value?.canRoutePublic && (data.value.canManagePublic || channel.track === 'api')
+const canRoute = (channel: AccountChannel) => channel.source !== 'web' && channel.canRoute !== false &&
+  !!data.value?.canRoutePublic && (data.value.canManagePublic || channel.track === 'api')
 const reasonLabel = (reason: string) => Object.hasOwn(labels.value, reason)
   ? labels.value[reason as keyof typeof labels.value] : t('common.unknown')
 
@@ -551,7 +608,7 @@ interface SlotRow {
   copy: SlotCopyEntry
   channels: typeof apiChannels.value
   endpointRefs: string[]
-  status: 'ready' | 'disabled' | 'attention' | 'missing'
+  status: 'ready' | 'disabled' | 'attention' | 'missing' | 'configured'
 }
 
 const slotRows = computed<SlotRow[]>(() => {
@@ -573,8 +630,9 @@ const slotRows = computed<SlotRow[]>(() => {
       if (!enabled.length) {
         status = 'disabled'
       } else {
-        const hasActiveKey = enabled.some((c) => c.keys.some((k) => k.state === 'active'))
-        status = hasActiveKey ? 'ready' : 'attention'
+        const hasActiveKey = enabled.some(c => c.channel.effectiveState
+          ? c.channel.effectiveState === 'ready' : c.keys.some(keyReady))
+        status = hasActiveKey ? 'ready' : enabled.some(c => c.channel.effectiveState === 'configured') ? 'configured' : 'attention'
       }
     }
     return { spec, copy: currentSlots.value[spec.id], channels, endpointRefs, status }
@@ -663,7 +721,11 @@ const guidedSlot = computed(() =>
 )
 
 const enabledChannelCount = computed(() => (data.value?.channels ?? []).filter((item) => item.enabled).length)
-const activeKeyCount = computed(() => (data.value?.keys ?? []).filter((key) => key.state === 'active').length)
+function keyReady(key: AccountKey) {
+  return (key.state === 'active' || key.state === 'cooling') && key.cooldownUntil <= Date.now()
+}
+const activeKeyCount = computed(() => apiChannels.value.reduce((sum, { channel, keys }) =>
+  sum + (channel.credentialConfigured === false ? 0 : keys.filter(keyReady).length), 0))
 const totalKeyCount = computed(() => (data.value?.keys ?? []).length)
 
 const visibleHourly = computed(() =>
@@ -686,7 +748,7 @@ const availableTabs = computed(() => {
 
 function keyHealthBadge(keys: AccountKey[]) {
   if (!keys.length) return { text: labels.value.noKeys, tone: undefined as undefined | 'ok' | 'warn' | 'err' }
-  const ok = keys.filter((k) => k.state === 'active').length
+  const ok = keys.filter(keyReady).length
   const cooling = keys.filter((k) => k.state === 'cooling').length
   const text = labels.value.keysSummary.replace('{ok}', String(ok)).replace('{total}', String(keys.length))
   if (ok === keys.length) return { text, tone: 'ok' as const }
@@ -695,6 +757,7 @@ function keyHealthBadge(keys: AccountKey[]) {
 }
 
 function slotStatusBadge(row: SlotRow) {
+  if (row.status === 'configured') return { text: labels.value.configuredOnly, tone: undefined }
   if (row.status === 'ready') return { text: labels.value.slotReady, tone: 'ok' as const }
   if (row.status === 'disabled') return { text: labels.value.slotDisabled, tone: undefined }
   if (row.status === 'attention') return { text: labels.value.slotAttention, tone: 'warn' as const }
@@ -702,6 +765,10 @@ function slotStatusBadge(row: SlotRow) {
 }
 
 function openDrawer(channel: AccountChannel) {
+  deleting.value = undefined
+  tested.value = undefined
+  success.value = undefined
+  actionError.value = undefined
   guidedSlotId.value = ''
   inspectedChannelId.value = channel.channelId
   editing.value = undefined
@@ -710,7 +777,9 @@ function openDrawer(channel: AccountChannel) {
   keyInvalid.value = false
 }
 
-function openSlotGuide(slot: KnownModelSlot) {
+function openSlotGuide(slot: KnownModelSlot, channel?: Extract<AccountChannel, { track: 'api' }>) {
+  managedDraft.value = channel
+  cancelAdding()
   inspectedChannelId.value = ''
   editing.value = undefined
   newKey.value = undefined
@@ -718,6 +787,9 @@ function openSlotGuide(slot: KnownModelSlot) {
 }
 
 function closeDrawer() {
+  managedDraft.value = undefined
+  deleting.value = undefined
+  tested.value = undefined
   inspectedChannelId.value = ''
   guidedSlotId.value = ''
   editing.value = undefined
@@ -759,6 +831,8 @@ function create(channelId?: string) {
   } else {
     activeTab.value = 'channels'
     adding.value = true
+    pickingSlot.value = !!webEnabled.value
+    chosenSlot.value = slotRows.value.find(row => capabilityFor(row.spec.id)?.canCreate)?.spec.id ?? 'model'
     addingForSlot.value = ''
     newKey.value = undefined
   }
@@ -766,6 +840,7 @@ function create(channelId?: string) {
 
 function createForSlot(row: SlotRow) {
   if (!data.value?.canManagePublic) return
+  pickingSlot.value = false
   invalid.value = false
   keyInvalid.value = false
   editing.value = undefined
@@ -812,12 +887,52 @@ async function act(input: object, done: 'saved' | 'probed') {
   success.value = undefined
   try {
     await post(accountPoolPath, input, [accountPoolTag])
+    consoleQueries.invalidate([poolTag])
     success.value = done
     return true
   } catch (cause) {
     actionError.value = cause
     return false
   } finally { busy.value = false }
+}
+
+async function submitManaged(input: ManagedChange): Promise<ManagedResult> {
+  if (busy.value || !data.value?.canManagePublic) throw new Error('unavailable')
+  busy.value = true
+  actionError.value = undefined
+  success.value = undefined
+  tested.value = undefined
+  try {
+    const result = await post<ManagedResult>(accountPoolPath, input, [accountPoolTag, poolTag])
+    if (input.action !== 'slot-test') success.value = 'saved'
+    return result
+  } catch (cause) {
+    consoleQueries.invalidate([accountPoolTag, poolTag])
+    throw cause
+  } finally { busy.value = false }
+}
+
+async function changeChannel(channel: AccountChannel, action: 'slot-delete' | 'slot-test' | 'toggle-channel') {
+  if (channel.source !== 'web' || !channel.revision) return
+  const channelId = channel.channelId
+  const expectedRevision = action === 'slot-delete' ? deleting.value?.revision : channel.revision
+  if (expectedRevision === undefined) return
+  deleting.value = undefined
+  try {
+    const result = await submitManaged(action === 'toggle-channel'
+      ? { action, channelId, expectedRevision, enabled: !channel.enabled } : { action, channelId, expectedRevision })
+    if (channelId !== inspectedChannelId.value) return
+    if (action === 'slot-delete') closeDrawer()
+    if (action === 'slot-test') tested.value = result
+  } catch (cause) { actionError.value = cause }
+}
+
+function usageLabel(id: string) {
+  if (id.startsWith('private-v1:')) return t('privateModels.usageAccount')
+  if (id.startsWith('shared-v1:') || id.startsWith('v8-')) {
+    return apiChannels.value.find(c => id === c.channel.channelId)?.meta.displayName ?? labels.value.sharedAccount
+  }
+  return id
 }
 
 async function saveRouting() {
@@ -999,7 +1114,20 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
 
       <!-- Tab 1: Shared API Channels -->
       <section v-if="activeTab === 'channels'" class="domain-stack">
-        <form v-if="data.canManagePublic && adding" class="sh-card domain-section pool-route" @submit.prevent="addChannel">
+        <form v-if="webEnabled && adding && pickingSlot" class="sh-card domain-section pool-route" @submit.prevent="openSlotGuide(chosenSlot)">
+          <label class="domain-field pool-aliases">{{ labels.selectSlot }}
+            <select v-model="chosenSlot" class="domain-input" required>
+              <option v-for="row in slotRows" :key="row.spec.id" :value="row.spec.id"
+                :disabled="capabilityFor(row.spec.id)?.canCreate === false">{{ row.copy.name }}</option>
+            </select>
+          </label>
+          <div class="domain-actions pool-aliases">
+            <button class="domain-button" data-tone="brand" type="submit" :disabled="busy || capabilityFor(chosenSlot)?.canCreate === false">{{ labels.configureNow }}</button>
+            <button v-if="data.endpointRefs?.length" class="domain-button" type="button" @click="pickingSlot = false">{{ labels.useHost }}</button>
+            <button class="wb-ghost-btn" type="button" @click="cancelAdding">{{ t('common.cancel') }}</button>
+          </div>
+        </form>
+        <form v-else-if="data.canManagePublic && adding" class="sh-card domain-section pool-route" @submit.prevent="addChannel">
           <div class="domain-row domain-split pool-aliases">
             <h3>
               {{ addingForSlot
@@ -1028,6 +1156,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
           <p v-if="invalid" class="domain-error pool-aliases" role="alert">{{ labels.invalid }}</p>
           <div class="domain-actions pool-aliases">
             <button class="domain-button" data-tone="brand" type="submit" :disabled="busy">{{ t('common.save') }}</button>
+            <button v-if="webEnabled" class="domain-button" type="button" @click="pickingSlot = true">{{ labels.useWeb }}</button>
             <button class="domain-button" type="button" :disabled="busy" @click="cancelAdding">{{ t('common.cancel') }}</button>
           </div>
         </form>
@@ -1137,7 +1266,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                     />
                     <strong class="domain-truncate">{{ row.copy.name }}</strong>
                     <span v-if="row.spec.required" class="domain-badge" data-tone="brand">{{ labels.slotRequired }}</span>
-                    <span v-else-if="row.status === 'missing' && row.spec.fallbackTo === 'model'" class="domain-badge">
+                    <span v-else-if="!webEnabled && row.status === 'missing' && row.spec.fallbackTo === 'model'" class="domain-badge">
                       {{ labels.slotFallbackChat }}
                     </span>
                   </div>
@@ -1145,6 +1274,10 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                     <span class="domain-badge" :data-tone="slotStatusBadge(row).tone">
                       {{ slotStatusBadge(row).text }}
                     </span>
+                    <button v-if="row.channels.length && webEnabled && capabilityFor(row.spec.id)?.canCreate"
+                      type="button" class="wb-ghost-btn" data-tone="brand" :disabled="busy" @click="openSlotGuide(row.spec.id)">
+                      <Plus :size="13" aria-hidden="true" />{{ labels.addChannel }}
+                    </button>
                     <button
                       v-if="row.status !== 'missing' && row.endpointRefs.length"
                       type="button"
@@ -1159,6 +1292,8 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                 </div>
 
                 <p class="slot-card-desc">{{ row.copy.purpose }}</p>
+                <p v-if="capabilityFor(row.spec.id)?.runtimeSupported === false" class="slot-card-tier">{{ labels.limited }}</p>
+                <p v-else-if="capabilityFor(row.spec.id)?.policyEnabled === false" class="slot-card-tier">{{ labels.policyOff }}</p>
 
                 <!-- Configured channels inside this capability slot -->
                 <div v-if="row.channels.length" class="slot-channel-list">
@@ -1171,7 +1306,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                     role="button"
                     tabindex="0"
                     @click="openDrawer(channel)"
-                    @keydown.enter="openDrawer(channel)"
+                    @keydown.enter.self="openDrawer(channel)"
                   >
                     <div class="slot-channel-main">
                       <span class="domain-badge" :data-tone="channel.priority === 0 ? 'brand' : undefined">
@@ -1183,7 +1318,8 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                       </div>
                     </div>
                     <div class="slot-channel-meta">
-                      <span class="domain-badge" :data-tone="keyHealthBadge(keys).tone">
+                      <span v-if="channel.credentialConfigured === false" class="domain-badge" data-tone="warn">{{ labels.missingCredential }}</span>
+                      <span v-else class="domain-badge" :data-tone="keyHealthBadge(keys).tone">
                         {{ keyHealthBadge(keys).text }}
                       </span>
                       <span v-if="!channel.enabled" class="domain-badge">{{ t('common.off') }}</span>
@@ -1215,6 +1351,11 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                 <div v-else class="slot-empty-foot">
                   <p class="slot-card-tier">{{ labels.recommendPrefix }}{{ row.copy.tier }}</p>
                   <div class="domain-actions">
+                    <button v-if="webEnabled && capabilityFor(row.spec.id)?.canCreate !== false"
+                      type="button" class="domain-button" data-tone="brand" :disabled="busy"
+                      @click="openSlotGuide(row.spec.id)">
+                      <Plus :size="13" aria-hidden="true" />{{ labels.configureNow }}
+                    </button>
                     <button
                       v-if="row.endpointRefs.length"
                       type="button"
@@ -1226,6 +1367,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                       <Plus :size="13" aria-hidden="true" />{{ labels.bindNow }}
                     </button>
                     <button
+                      v-if="!webEnabled || capabilityFor(row.spec.id)?.canCreate === false"
                       type="button"
                       class="wb-ghost-btn"
                       data-tone="brand"
@@ -1394,7 +1536,11 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
 
       <!-- Tab 3: CLI Channels -->
       <section v-else-if="activeTab === 'cli' && data.canManagePublic" class="domain-stack">
-        <p v-if="!cliChannels.length" class="domain-empty">{{ t('common.empty') }}</p>
+        <CliChannelPanel v-if="data.management?.cliChannels"
+          :inventory="data.cliInventory ?? []" :channels="cliChannels" :submit="submitManaged"
+          v-bind="data.cliHostStatus ? { cliHostStatus: data.cliHostStatus } : {}"
+          @refresh="refresh" @legacy-route="begin" />
+        <p v-else-if="!cliChannels.length" class="domain-empty">{{ t('common.empty') }}</p>
         <div v-else class="wb-table-wrap">
           <table class="wb-table">
             <thead>
@@ -1452,8 +1598,8 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
             <tbody>
               <tr v-for="item in visibleHourly" :key="JSON.stringify([item.hourMs, item.accountId, item.model])">
                 <td>{{ formatDate(locale, item.hourMs) }}</td>
-                <td>{{ item.accountId.startsWith('private-v1:') ? t('privateModels.usageAccount') : item.accountId }}</td>
-                <td>{{ item.model === 'platform-owner-chat' ? t('privateModels.usageChat') : item.model }}</td>
+                <td>{{ usageLabel(item.accountId) }}</td>
+                <td>{{ item.model === 'platform-owner-chat' || (item.accountId.startsWith('shared-v1:') && item.model === 'model') ? t('privateModels.usageChat') : item.model }}</td>
                 <td class="num">{{ item.usedUnits.toLocaleString(locale) }}</td>
                 <td class="num">{{ item.callCount.toLocaleString(locale) }}</td>
               </tr>
@@ -1469,7 +1615,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
     </template>
 
     <!-- Right-side Detail / Configuration Drawer -->
-    <div v-if="inspectedEntry && data" class="wb-drawer-backdrop" @click.self="closeDrawer">
+    <div v-if="inspectedEntry && data" class="wb-drawer-backdrop" @keydown.esc="closeDrawer" @click.self="closeDrawer">
       <aside class="wb-drawer" role="dialog" aria-modal="true" data-testid="pool-channel-drawer">
         <header class="wb-drawer-header">
           <div class="domain-wrap">
@@ -1488,8 +1634,41 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
           </button>
         </header>
         <div class="wb-drawer-body">
-          <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+          <p v-if="actionError" class="domain-error" role="alert">{{ actionError instanceof ApiError && actionError.status === 409 ? labels.conflict : publicError(locale, actionError) }}</p>
           <p v-if="success" class="domain-notice" role="status">{{ labels[success] }}</p>
+          <section v-if="webEnabled && inspectedEntry.kind === 'api' && inspectedEntry.channel.source === 'web'"
+            class="pool-drawer-card domain-stack" data-testid="managed-channel">
+            <strong class="domain-wrap">{{ inspectedEntry.channel.baseUrl }}</strong>
+            <div class="domain-actions">
+              <button v-if="inspectedEntry.channel.canEditEndpoint && inspectedEntry.channel.slot"
+                type="button" class="domain-button" data-tone="brand" :disabled="busy"
+                @click="openSlotGuide(inspectedEntry.channel.slot, inspectedEntry.channel)">{{ labels.editEndpoint }}</button>
+              <button v-if="inspectedEntry.channel.canToggle" type="button" class="domain-button" :disabled="busy"
+                @click="changeChannel(inspectedEntry.channel, 'toggle-channel')">
+                {{ t(inspectedEntry.channel.enabled ? 'common.off' : 'common.on') }}
+              </button>
+              <button v-if="inspectedEntry.channel.canProbe" type="button" class="domain-button" :disabled="busy"
+                @click="changeChannel(inspectedEntry.channel, 'slot-test')">{{ labels.testConnection }}</button>
+              <button v-if="inspectedEntry.channel.canDelete && inspectedEntry.channel.revision && !deleting"
+                type="button" class="wb-ghost-btn" data-tone="err" :disabled="busy"
+                @click="deleting = {channelId: inspectedEntry.channel.channelId, revision: inspectedEntry.channel.revision}">
+                {{ labels.deleteChannel }}
+              </button>
+            </div>
+            <p v-if="tested && tested.channelId === inspectedEntry.channel.channelId && tested.revision === inspectedEntry.channel.revision"
+              role="status" class="domain-muted">
+              {{ tested.inconclusive ? labels.unknownList : !tested.reachable ? labels.notReached : tested.modelListed === null ? labels.unknownList :
+                tested.modelListed ? labels.listed : labels.unlisted }} · {{ tested.latencyMs }} ms
+            </p>
+            <div v-if="deleting?.channelId === inspectedEntry.channel.channelId" class="domain-stack">
+              <p role="alert">{{ labels.deleteConfirm }}</p>
+              <div class="domain-actions">
+                <button type="button" class="domain-button" :disabled="busy" @click="deleting = undefined">{{ t('common.cancel') }}</button>
+                <button type="button" class="domain-button" data-tone="err" :disabled="busy"
+                  @click="changeChannel(inspectedEntry.channel, 'slot-delete')">{{ labels.deleteChannel }}</button>
+              </div>
+            </div>
+          </section>
 
           <div class="domain-actions">
             <button
@@ -1503,7 +1682,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
               {{ labels.route }}
             </button>
             <button
-              v-if="data.canManagePublic && inspectedEntry.kind === 'api' && newKey?.channelId !== inspectedEntry.channel.channelId"
+              v-if="data.canManagePublic && inspectedEntry.kind === 'api' && inspectedEntry.channel.source !== 'web' && newKey?.channelId !== inspectedEntry.channel.channelId"
               class="domain-button"
               type="button"
               :disabled="busy"
@@ -1559,7 +1738,7 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
                   <span class="domain-badge" :data-tone="key.state === 'active' ? 'ok' : key.state === 'cooling' ? 'warn' : 'err'">{{ labels[key.state] }}</span>
                   <span v-if="key.latencyMs > 0" class="domain-muted domain-numeric">{{ key.latencyMs }} ms</span>
                 </div>
-                <div class="domain-actions">
+                <div v-if="inspectedEntry.channel.source !== 'web'" class="domain-actions">
                   <button class="domain-button" type="button" :disabled="busy || !inspectedEntry.channel.enabled || key.state !== 'active'" @click="keyAction('probe', key)">{{ t('models.probe') }}</button>
                   <button class="domain-button" type="button" :disabled="busy" @click="keyAction(key.state === 'active' || key.state === 'cooling' ? 'disable' : 'enable', key)">
                     {{ t(key.state === 'active' || key.state === 'cooling' ? 'common.off' : 'common.on') }}
@@ -1578,7 +1757,11 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
     </div>
 
     <!-- Right-side Unconfigured Slot Setup Guide Drawer -->
-    <div v-if="guidedSlot && data?.canManagePublic" class="wb-drawer-backdrop" @click.self="closeDrawer">
+    <SharedSlotDrawer v-if="guidedSlot && webEnabled"
+      :key="managedDraft?.channelId ?? guidedSlot.spec.id" :spec="guidedSlot.spec" :title="guidedSlot.copy.name"
+      v-bind="{ ...(managedDraft ? { channel: managedDraft } : {}), ...(capabilityFor(guidedSlot.spec.id) ? { capability: capabilityFor(guidedSlot.spec.id)! } : {}) }"
+      :submit="submitManaged" @close="closeDrawer" />
+    <div v-else-if="guidedSlot && data?.canManagePublic" class="wb-drawer-backdrop" @click.self="closeDrawer">
       <aside class="wb-drawer" role="dialog" aria-modal="true" data-testid="pool-slot-guide-drawer">
         <header class="wb-drawer-header">
           <div class="domain-wrap">

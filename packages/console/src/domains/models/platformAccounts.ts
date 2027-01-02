@@ -98,7 +98,7 @@ export function describeApiChannel(channel: Extract<AccountChannel, { track: 'ap
   const keys = Object.keys(channel.aliases)
   const specificSlot = knownModelSlots.find((slot) => slot !== 'model' && Object.hasOwn(channel.aliases, slot))
   const primarySlot: KnownModelSlot | undefined =
-    specificSlot ?? (Object.hasOwn(channel.aliases, 'model') ? 'model' : undefined)
+    channel.slot ?? specificSlot ?? (Object.hasOwn(channel.aliases, 'model') ? 'model' : undefined)
 
   const primaryModel =
     (primarySlot ? channel.aliases[primarySlot] : undefined) ||
@@ -139,11 +139,53 @@ export function describeApiChannel(channel: Extract<AccountChannel, { track: 'ap
   }
 }
 
-type ChannelBase = { channelId: string; provider: string; priority: number; weight: number; enabled: boolean }
+export interface SlotCapability {
+  slot: KnownModelSlot
+  runtimeSupported: boolean
+  policyEnabled: boolean
+  supportsMultiple: boolean
+  canCreate: boolean
+}
+export interface CliInventoryItem {
+  bindingId: string
+  source: 'host' | 'isolated-host' | 'static-device' | 'paired-device'
+  adapter: 'codex' | 'agy' | 'dsh'
+  deviceId: string
+  deviceLabel: string
+  workspaceLabel: string
+  profileLabel: string
+  version?: string
+  permissions: { readOnly: boolean; controlledWrite: boolean }
+  online: boolean | null
+  busy: boolean | null
+  workflowReady: boolean | null
+  canBind: boolean
+  blockedReason?: string
+}
+type ChannelBase = {
+  channelId: string; provider: string; priority: number; weight: number; enabled: boolean
+  source?: 'web' | 'host' | 'reference'
+  revision?: number
+  canToggle?: boolean
+  canDelete?: boolean
+  canRoute?: boolean
+}
 export type AccountChannel = ChannelBase & (
-  { track: 'api'; aliases: Record<string, string> } |
-  { track: 'cli'; deviceId: string; profileId: string }
+  { track: 'api'; aliases: Record<string, string>; slot?: KnownModelSlot; model?: string; baseUrl?: string
+    credentialConfigured?: boolean; canEditEndpoint?: boolean; canProbe?: boolean
+    effectiveState?: 'ready' | 'disabled' | 'cooling' | 'missing_credential' | 'blocked_by_policy' | 'unavailable' | 'configured' } |
+  { track: 'cli'; deviceId: string; profileId: string; bindingId?: string; bindingAvailable?: boolean }
 )
+export type ManagedChange =
+  | { action: 'slot-save'; slot: KnownModelSlot; channelId?: string; baseUrl: string; model: string; apiKey?: string
+      enabled: boolean; priority: number; weight: number; aliases?: string[]; expectedRevision: number; requestId?: string }
+  | { action: 'slot-delete' | 'slot-test' | 'remove-cli-channel'; channelId: string; expectedRevision: number }
+  | { action: 'add-cli-channel'; bindingId: string; enabled: boolean; priority: number; weight: number; expectedRevision: 0 }
+  | { action: 'toggle-channel'; channelId: string; enabled: boolean; expectedRevision: number }
+  | { action: 'channel-route'; channelId: string; priority: number; weight: number; expectedRevision: number }
+export type ManagedResult = {
+  ok: true; channelId: string; revision: number; reachable?: boolean; modelListed?: boolean | null; latencyMs?: number; inconclusive?: boolean
+}
 export type AccountKey = {
   channelId: string
   keyId: string
@@ -171,6 +213,10 @@ export type PrivateModelChange =
   | { action: 'private-save'; channelId?: string; baseUrl: string; model: string; enabled: boolean; apiKey?: string; expectedRevision: number }
   | { action: 'private-delete' | 'private-test'; channelId: string; expectedRevision: number }
 export type AccountPoolSnapshot = {
+  management?: { sharedSlots: boolean; cliInventory: boolean; cliChannels: boolean }
+  slotCapabilities?: SlotCapability[]
+  cliInventory?: CliInventoryItem[]
+  cliHostStatus?: 'host_config_missing' | 'host_config_unavailable'
   channels: AccountChannel[]
   keys: AccountKey[]
   hourly: AccountUsage[]
