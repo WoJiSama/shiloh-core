@@ -1609,6 +1609,7 @@ return 1`
         ...(config.console.legacyUserFile ? { legacyUserFile: config.console.legacyUserFile } : {}),
         allowSetup: config.console.allowSetup,
         secureCookies: config.console.secureCookies,
+        ...(config.console.sessionTtlMs !== undefined ? { sessionTtlMs: config.console.sessionTtlMs } : {}),
         policy: { operations, authorize: async (_principal, operation, binding) =>
           binding?.target.kind !== 'group' && (operation.startsWith('turtle-soup.') || operation.startsWith('group-admin.'))
             ? 'denied' : 'allowed' },

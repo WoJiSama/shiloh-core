@@ -122,6 +122,7 @@ export async function openLocalConsoleHost(config: Config, options: {
       auth = await openStandaloneAgentConsoleAuth({
         ...(settings.containerSetup ? {containerSetup:true,setupTicket:readContainerSetupTicket(process.env.SHILOH_SETUP_TICKET_FILE)} : {}),
         userFile: settings.userFile, authority, allowSetup: settings.allowSetup, secureCookies: settings.secureCookies,
+        ...(settings.sessionTtlMs !== undefined ? { sessionTtlMs: settings.sessionTtlMs } : {}),
         ...(settings.tokenEnv ? { tokenEnv: settings.tokenEnv } : {}),
         ...(settings.legacyUserFile ? { legacyUserFile: settings.legacyUserFile } : {}),
         policy: {

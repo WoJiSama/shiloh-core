@@ -33,9 +33,10 @@ const physical = (credential?: string) => ({
   socket: { encrypted: true },
 } as unknown as IncomingMessage)
 
-async function fixture(t: TestContext) {
-  const db = await openDatabase(':memory:')
+async function fixture(t: TestContext, persist = false) {
   const directory = await mkdtemp(path.join(tmpdir(), 'shiloh-user-devices-'))
+  const filename = persist ? path.join(directory, 'platform.sqlite') : ':memory:'
+  const db = await openDatabase(filename)
   const file = path.join(directory, 'devices.json')
   const signal = new AbortController().signal
   await writeFile(file, JSON.stringify({ devices: [['shared', sharedToken], ['second', secondToken]].map(([deviceId, secret]) => ({
@@ -72,9 +73,9 @@ async function fixture(t: TestContext) {
     await rm(directory, { force: true, recursive: true })
   })
 
-  function bridge() {
+  function bridge(database = db) {
     const devices = createPlatformDevices({
-      db, scope: auth.scope, signal, allowsText: () => true, env: { SHILOH_WORKFLOW_DEVICES_CONFIG: file },
+      db: database, scope: auth.scope, signal, allowsText: () => true, env: { SHILOH_WORKFLOW_DEVICES_CONFIG: file },
       async complete(claim, result, scope) {
         assert(scope)
         const deviceId = claim.node.target!.deviceId
@@ -124,7 +125,7 @@ async function fixture(t: TestContext) {
     }
   }
 
-  return { db, directory, auth, grant, actor, signal, executions, completed, bridge, listen }
+  return { db, filename, directory, auth, grant, actor, signal, executions, completed, bridge, listen }
 }
 
 function frame<Type extends DeviceProtocolV2Frame['type']>(ws: WebSocket, type: Type) {
@@ -173,6 +174,95 @@ async function enroll(enrollment: Enrollment, ticket: Awaited<ReturnType<typeof 
 function deviceIds(view: PlatformDeviceView) {
   return view.status().map(row => row.deviceId)
 }
+
+test('a member invitation survives reopening SQL with only the digest and issuer authority', async t => {
+  const fx = await fixture(t, true)
+  await fx.grant('alice', 'shared', ['read', 'execute'])
+  const alice = await fx.actor('alice')
+  const initialDevices = fx.bridge()
+  const options = { selfId: 'hub-self', current: () => true, publicOrigin: 'https://hub.test' }
+  const initial = await platformEnrollment({ ...options, db: fx.db, auth: fx.auth, devices: initialDevices })
+  const ticket = await invitation(initial, alice)
+  const saved = await fx.db.one<{ tenant_id: string; owner_user_id: string; actor_user_id: string; payload_json: string; updated_ms: number }>(
+    "SELECT tenant_id,owner_user_id,actor_user_id,payload_json,updated_ms FROM platform_documents WHERE document_kind='enrollment_ticket' AND document_id=?",
+    [ticket.invitationId])
+  assert(saved)
+  assert.deepEqual([saved.tenant_id, saved.owner_user_id, saved.actor_user_id], [tenantId, ownerUserId, 'alice'])
+  assert.equal(saved.payload_json.includes(ticket.secret), false)
+  assert.deepEqual(JSON.parse(saved.payload_json), {
+    hash: hash(ticket.secret), expiresAt: saved.updated_ms + 180000, kind: 'Desktop', preauthorized: false,
+    actor: { tenantId, ownerUserId: 'alice', actorUserId: 'alice', agentId: alice.agentId, role: alice.role,
+      trustDomain: alice.trustDomain, policyRevision: alice.policyRevision, grantGeneration: alice.grantGeneration,
+      capabilities: alice.capabilities, deviceAcl: { shared: ['read', 'execute'] } },
+  })
+  await initialDevices.close()
+  await fx.db.close()
+
+  const reopened = await openDatabase(fx.filename)
+  try {
+    const auth = new PlatformAuthority(reopened, { tenantId, ownerUserId, agentId: alice.agentId })
+    const enrollment = await platformEnrollment({ ...options, db: reopened, auth, devices: fx.bridge(reopened) })
+    await assert.rejects(enroll(enrollment, { ...ticket, secret: token() }, token()), { code: 'forbidden' })
+    const claims = await Promise.allSettled([enroll(enrollment, ticket, token()), enroll(enrollment, ticket, token())])
+    assert.equal(claims.filter(claim => claim.status === 'fulfilled').length, 1)
+    const loser = claims.find(claim => claim.status === 'rejected')
+    assert.equal(loser?.reason.code, 'forbidden')
+    assert.deepEqual((await reopened.query('SELECT owner_user_id FROM platform_devices')).map(row => row.owner_user_id), ['alice'])
+    assert.equal(await reopened.one("SELECT document_id FROM platform_documents WHERE document_kind='enrollment_ticket'"), undefined)
+  } finally {
+    await reopened.close()
+  }
+})
+
+test('saved invitations require the issuer’s current policy, grants, role and enabled binding', async t => {
+  const fx = await fixture(t)
+  const options = { db: fx.db, auth: fx.auth, devices: fx.bridge(), selfId: 'hub-self', current: () => true, publicOrigin: 'https://hub.test' }
+  const issued = await platformEnrollment(options)
+  const policy = await invitation(issued, await fx.actor('alice'))
+  const restarted = await platformEnrollment(options)
+  const aliceKey = [tenantId, ownerUserId, 'alice']
+  await fx.db.execute('UPDATE platform_users SET policy_revision=policy_revision+1 WHERE tenant_id=? AND owner_user_id=? AND user_id=?', aliceKey)
+  await assert.rejects(enroll(restarted, policy, token()), { code: 'forbidden' })
+  const grant = await invitation(issued, await fx.actor('alice'))
+  await fx.db.execute('UPDATE platform_users SET grant_generation=grant_generation+1 WHERE tenant_id=? AND owner_user_id=? AND user_id=?', aliceKey)
+  await assert.rejects(enroll(restarted, grant, token()), { code: 'forbidden' })
+  const acl = await invitation(issued, await fx.actor('alice'))
+  await fx.grant('alice', 'shared', ['read'])
+  await assert.rejects(enroll(restarted, acl, token()), { code: 'forbidden' })
+  const role = await invitation(issued, await fx.actor('alice'))
+  await fx.db.execute("UPDATE platform_users SET user_role='owner' WHERE tenant_id=? AND owner_user_id=? AND user_id=?", aliceKey)
+  await assert.rejects(enroll(restarted, role, token()), { code: 'forbidden' })
+  const binding = await invitation(issued, await fx.actor('bob'))
+  await fx.db.execute("UPDATE identity_bindings SET disabled_ms=? WHERE tenant_id=? AND owner_user_id=? AND user_id=? AND binding_kind='console'",
+    [Date.now(), tenantId, ownerUserId, 'bob'])
+  await assert.rejects(enroll(restarted, binding, token()), { code: 'forbidden' })
+  assert.equal((await fx.db.query('SELECT device_id FROM platform_devices')).length, 0)
+})
+
+test('persisted tickets use the original lifetime and enforce per-user and directory issuance limits', async t => {
+  const fx = await fixture(t)
+  const options = { db: fx.db, auth: fx.auth, devices: fx.bridge(), selfId: 'hub-self', current: () => true, publicOrigin: 'https://hub.test' }
+  const [alice, bob] = await Promise.all([fx.actor('alice'), fx.actor('bob')])
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const enrollment = await platformEnrollment(options)
+  const first = await invitation(enrollment, alice)
+  for (let i = 1; i < 20; i++) await invitation(enrollment, alice)
+  await assert.rejects(invitation(enrollment, alice), { code: 'unavailable' })
+  await invitation(enrollment, bob)
+
+  now += 60000
+  await invitation(enrollment, alice)
+  await fx.db.execute(`WITH RECURSIVE slots(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM slots WHERE n<4074)
+    INSERT INTO platform_documents (tenant_id,owner_user_id,document_kind,document_id,actor_user_id,revision_no,payload_json,updated_ms)
+      SELECT ?,?,'enrollment_ticket','fixture-'||n,?,1,'{}',? FROM slots`, [tenantId, ownerUserId, 'alice', now])
+  const restarted = await platformEnrollment(options)
+  await assert.rejects(invitation(restarted, bob), { code: 'unavailable' })
+  now += 120000
+  await assert.rejects(enroll(restarted, first, token()), { code: 'forbidden' })
+  await invitation(restarted, bob)
+  assert.equal(await fx.db.one('SELECT document_id FROM platform_documents WHERE document_id=?', [first.invitationId]), undefined)
+})
 
 test('static controls require administration and share persisted state across user views', { timeout: 15_000 }, async t => {
   const fx = await fixture(t)
@@ -327,8 +417,14 @@ test('paired enrollment, revocation, transfers and pet frames follow the private
   const sshList = await service(enrollment, sshOnly, 'list') as { devices: { deviceId: string; configurationManaged: boolean }[] }
   assert.deepEqual(sshList.devices.map(item => [item.deviceId, item.configurationManaged]), [['shared', true]])
   assert.equal(await enrollment.upgradeStatus(upgrade.invitationId), 'expired')
-  await sshEnrollment.revokeUpgrade(upgrade.invitationId)
-  assert.equal(await sshEnrollment.upgradeStatus(upgrade.invitationId), 'revoked')
+  assert.equal(await sshEnrollment.upgradeStatus(upgrade.invitationId), 'pending')
+  await fx.db.execute('UPDATE platform_users SET grant_generation=grant_generation+1 WHERE tenant_id=? AND owner_user_id=? AND user_id=?',
+    [tenantId, ownerUserId, 'alice'])
+  const refreshedSshEnrollment = enrollment.forActor(await fx.actor('alice'))
+  assert.equal(refreshedSshEnrollment.upgradeReady(), true)
+  assert.equal(await refreshedSshEnrollment.upgradeStatus(upgrade.invitationId), 'expired')
+  await refreshedSshEnrollment.revokeUpgrade(upgrade.invitationId)
+  assert.equal(await refreshedSshEnrollment.upgradeStatus(upgrade.invitationId), 'revoked')
   devices.resumeUser('bob', false)
   assert.equal(devices.authenticate(bobDevice.deviceId, bobToken), false)
   assert.equal(bobView.allows('second', 'execute'), true)

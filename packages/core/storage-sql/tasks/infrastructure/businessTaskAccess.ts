@@ -3,7 +3,7 @@ import { AgentConsoleError } from '../../../contracts/agentConsole.js'
 import type { AuthorizationContext } from '../../../contracts/authorization.js'
 import { hasTaskPermission, taskPermissions, type TaskPermission } from '../../../contracts/businessTasks.js'
 import type { SqlDatabase, SqlExecutor } from '../../../contracts/persistence.js'
-import { type PlatformAuthority, ScopedDocuments } from '../../sql/infrastructure/identity.js'
+import { type PlatformAuthority, revokeConsoleSessions, ScopedDocuments } from '../../sql/infrastructure/identity.js'
 
 const partition = 'tenant_id=? AND owner_user_id=?'
 const builtInRoles = [
@@ -157,10 +157,24 @@ export class BusinessTaskAccess {
       "AND b.binding_kind='console' WHERE u.tenant_id=? AND u.owner_user_id=? AND u.user_id=?", [...this.keys, userId])
     if (!user || Number(user.disabled_ms) || user.disabled_ms === null && userId !== this.keys[1]) return []
     if (user.user_role === 'owner') return ['*']
-    const rows = await tx.query<{permissions_json: string}>('SELECT r.permissions_json FROM platform_roles r JOIN platform_user_roles u ' +
-      'ON r.tenant_id=u.tenant_id AND r.owner_user_id=u.owner_user_id AND r.role_id=u.role_id WHERE r.tenant_id=? AND r.owner_user_id=? AND u.user_id=?', [...this.keys, userId])
-    const granted = new Set(rows.flatMap(row => selection(JSON.parse(row.permissions_json))))
-    return granted.has('*') ? ['*'] : taskPermissions.filter(permission => granted.has(permission))
+    return (await this.rolePermissions(tx, [userId])).get(userId) ?? []
+  }
+
+  /** Role permissions for an already checked batch of active members. */
+  async rolePermissions(tx: SqlExecutor, userIds: readonly string[]) {
+    const result = new Map<string, TaskPermission[]>()
+    if (!userIds.length) return result
+    const rows = await tx.query<{user_id: string; permissions_json: string}>('SELECT u.user_id,r.permissions_json FROM platform_roles r JOIN platform_user_roles u ' +
+      'ON r.tenant_id=u.tenant_id AND r.owner_user_id=u.owner_user_id AND r.role_id=u.role_id WHERE r.tenant_id=? AND r.owner_user_id=? AND u.user_id IN (' +
+      userIds.map(() => '?').join(',') + ')', [...this.keys, ...userIds])
+    const grants = new Map<string, Set<TaskPermission>>()
+    for (const row of rows) {
+      const granted = grants.get(row.user_id) ?? new Set<TaskPermission>()
+      for (const permission of selection(JSON.parse(row.permissions_json))) granted.add(permission)
+      grants.set(row.user_id, granted)
+    }
+    for (const [id, granted] of grants) result.set(id, granted.has('*') ? ['*'] : taskPermissions.filter(permission => granted.has(permission)))
+    return result
   }
 
   async assertUser(tx: SqlExecutor, actor: AuthorizationContext, permission?: TaskPermission) {
@@ -190,6 +204,7 @@ export class BusinessTaskAccess {
         'WHERE tenant_id=? AND owner_user_id=? AND user_id=?', [actorId, this.keys[0], ownerId, userId])
       if (updated !== 1) fail('conflict')
     }
+    await revokeConsoleSessions(tx, this.auth.rootScope, userId)
   }
 
   private users(tx: SqlExecutor) {

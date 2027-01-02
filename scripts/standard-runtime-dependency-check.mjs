@@ -89,8 +89,9 @@ async function testIsolatedCore(directory) {
   if (!files.length) throw new Error('Missing isolated core tests')
   // Avoid concurrent fixture churn under a pinned NTFS configuration root.
   const isolatedWindows=process.platform==='win32' && !process.env.CI && process.env.SHILOH_TEST_ISOLATED_WINDOWS==='1'
+  // In this opt-in mode the Windows Git and filesystem checks alone can take over five minutes in series.
   const result = spawnSync(process.execPath,['--test','--test-reporter=tap','--test-concurrency='+ (isolatedWindows ? 1 : 2),...files],{
-    cwd:directory,timeout:300000,encoding:'utf8',stdio:['ignore','pipe','inherit'],windowsHide:true,
+    cwd:directory,timeout:isolatedWindows ? 900000 : 300000,encoding:'utf8',stdio:['ignore','pipe','inherit'],windowsHide:true,
   })
   if (result.error) throw result.error
   if (result.status !== 0) {

@@ -10,9 +10,27 @@ import { captureSynchronousGuardCheck, createSynchronousGuard, ensureSynchronous
 
 import type { ConsoleIdentity } from '../../../packages/core/contracts/agentConsole.js'
 
+export const maxConsoleSessions = 1024
+export interface CookiePolicy { secure: boolean; sessionTtlMs: number }
+export interface StoredConsoleSession extends CookiePolicy {
+  sidHash: string
+  username: string
+  identity: ConsoleIdentity
+  credentialRevision: number
+  issuedAt: number
+  expiresAt: number
+}
+export interface ConsoleSessionStore {
+  restore(policy: CookiePolicy, now: number): Promise<readonly StoredConsoleSession[]>
+  /** Return the hashes evicted in the same transaction as this insertion. */
+  save(record: StoredConsoleSession, guard: () => void): Promise<readonly string[]>
+  remove(sidHash: string): Promise<void>
+}
+
 /** Optional durable identity port. File-only consoles keep the original adapter. */
 interface ConsoleDirectory {
   readonly keys: readonly [string,string]
+  readonly sessions?: ConsoleSessionStore
   initialized(): Promise<boolean>
   initialize(legacy: readonly ConsoleCredential[]): Promise<void>
   hasUsers(): Promise<boolean>
@@ -177,6 +195,7 @@ function hashPassword(value: string, salt: string): Promise<string> {
 
 /** Local files and explicit environment references only; errors contain fixed public codes. */
 export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentConsoleAuthOptions, previous?: unknown): Promise<StandaloneAgentConsoleAuth> {
+  let unsubscribe: (() => void) | undefined
   try {
     const isPosix = process.platform !== 'win32' && typeof process.getuid === 'function'
     const file = absolute(options.userFile), directory = path.dirname(file), uid = isPosix ? process.getuid!() : undefined
@@ -206,16 +225,15 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
     let globalAttempts: Attempts = { count: 0, firstAt: 0, lockedUntil: 0 }
     const passwords = new PasswordQueue()
     const now = () => { const value = options.now?.() ?? Date.now(); if (!Number.isSafeInteger(value) || value < 0) return fail('unavailable'); return value }
-    const sql=options.directoryStore
+    const sql=options.directoryStore, durable=sql?.sessions
+    const cookiePolicy = { secure, sessionTtlMs: ttl }
+    const publishing = new Set<Issued>()
     const revoke = (record:Issued) => {
       issued.delete(record.principal.id)
       if (record.sidHash) sessions.delete(record.sidHash)
       record.stop?.abort()
     }
     const revokeAll = () => { for (const record of issued.values()) revoke(record) }
-    const unsubscribe=sql?.subscribe(userId=>{
-      for (const record of issued.values()) if (record.identity?.userId===userId) revoke(record)
-    })
     const lease = () => {
       try {
         if (!closed && !compromised && !authority.signal.aborted && authority.isCurrent() === true) return true
@@ -329,7 +347,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
         store = users(raw); generation++
         // Revocation is part of the commit, even if the request is cancelled immediately afterward.
         try { check(guard) }
-        finally { for (const [id, record] of issued) if (record.username !== null) { issued.delete(id); if (record.sidHash) sessions.delete(record.sidHash) } }
+        finally { for (const record of issued.values()) if (record.username !== null) revoke(record) }
       } finally {
         if (temporary !== undefined) closeSync(temporary)
         if (lock !== undefined) closeSync(lock)
@@ -363,17 +381,38 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       return value
     }
     tokenValue()
+    const publish = (record: Issued & { sidHash: string }) => {
+      sessions.set(record.sidHash, record)
+      issued.set(record.principal.id, record)
+    }
+    // A directory change can commit between the restore transaction and publication.
+    let revokedDuringRestore: Set<string> | undefined = new Set()
+    unsubscribe = sql?.subscribe(userId => {
+      revokedDuringRestore?.add(userId)
+      for (const record of issued.values()) if (record.identity?.userId === userId) revoke(record)
+      for (const record of publishing) if (record.identity?.userId === userId) record.stop?.abort()
+    })
+    if (durable) {
+      const restored = await durable.restore(cookiePolicy, now())
+      check()
+      for (const { sidHash, username, identity, expiresAt } of restored) {
+        if (expiresAt <= now() || revokedDuringRestore.has(identity.userId)) continue
+        const principal = Object.freeze({ id: 'session-' + randomUUID(), username, via: 'session' as const })
+        publish({ sidHash, username, identity, expiresAt, principal, stop: new AbortController() })
+      }
+    }
     const transfer = previous && typeof previous === 'object' ? restartSessions.get(previous) : undefined
     if (transfer) {
       restartSessions.delete(previous as object)
       if (samePath(transfer.file, file) && transfer.secure === secure && transfer.ttl === ttl && (sql ?
           transfer.directory===JSON.stringify(sql.keys) : !!snapshot && !!transfer.snapshot &&
           sameStat(transfer.snapshot.stat, snapshot.stat) && transfer.snapshot.raw === snapshot.raw)) {
-        for (const record of transfer.sessions) if (record.sidHash && record.expiresAt > now()) {
+        for (const record of transfer.sessions) if (!durable && record.sidHash && record.expiresAt > now()) {
           // A new principal must authorize each request under the new host lease.
           const principal = Object.freeze({ ...record.principal, id: 'session-' + randomUUID() })
           if (sql && (!record.identity || !await sql.identity(record.identity.userId).then(
             value=>JSON.stringify(value)===JSON.stringify(record.identity),()=>false))) continue
+          if (record.identity && revokedDuringRestore.has(record.identity.userId)) continue
           const restored = { ...record, principal, stop:new AbortController() }
           sessions.set(record.sidHash, restored)
           issued.set(principal.id, restored)
@@ -382,6 +421,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
         globalAttempts = transfer.globalAttempts
       }
     }
+    revokedDuringRestore = undefined
     const tokenWorks = (value: string) => { const expected = tokenValue(); return !!value && !!expected && secureEqual(value, expected) }
     const publicCurrent = (principal: AgentConsolePrincipal) => {
       try {
@@ -395,8 +435,10 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       } catch { return false }
     }
     const prune = () => {
-      for (const [id, record] of issued) if (!publicCurrent(record.principal)) revoke(record)
-      while (issued.size >= 1024) { const record = issued.values().next().value!; revoke(record) }
+      const at = now()
+      for (const record of issued.values()) if (record.expiresAt <= at) revoke(record)
+      // A token is a separate, single in-memory principal. Only SQL may evict durable cookies.
+      if (!durable) while (issued.size >= maxConsoleSessions) revoke(issued.values().next().value!)
     }
     const session = (value: AgentConsoleCredentials) => {
       const sid = cookieSid(value.cookie), record = sid && sessions.get(digest(sid))
@@ -413,12 +455,35 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       return principal
     }
     const setCookie = (sid: string, age: number) => `${cookieName}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${age}${secure ? '; Secure' : ''}`
-    const issueSession = (name: string, identity?:ConsoleIdentity) => {
+    const issueSession = async (name: string, guard: AgentConsoleGuard, identity?:ConsoleIdentity, credentialRevision = 1) => {
       prune()
       const sid = randomBytes(32).toString('hex'), sidHash = digest(sid)
       const principal: AgentConsolePrincipal = Object.freeze({ id: 'session-' + randomUUID(), username: name, via: 'session' })
-      const record: Issued = { principal, username: name, sidHash, expiresAt: now() + ttl, stop:new AbortController(), ...(identity?{identity}:{}) }
-      sessions.set(sidHash, record); issued.set(principal.id, record)
+      const issuedAt = now(), expiresAt = issuedAt + ttl
+      const record = { principal, username: name, sidHash, expiresAt, stop:new AbortController(), ...(identity?{identity}:{}) }
+      if (durable) {
+        if (!identity) return fail('unauthorized')
+        const current = () => {
+          check(guard)
+          if (record.stop.signal.aborted || expiresAt <= now()) fail('conflict')
+        }
+        publishing.add(record)
+        try {
+          const evicted = await durable.save({ ...cookiePolicy, sidHash, username:name, identity, credentialRevision, issuedAt, expiresAt }, current)
+          for (const key of evicted) {
+            const previous = sessions.get(key)
+            if (previous) revoke(previous)
+            for (const pending of publishing) if (pending.sidHash === key) pending.stop?.abort()
+          }
+          try { current() }
+          catch (error) {
+            // The request was cancelled after COMMIT. Do not reserve capacity for an undelivered cookie.
+            await durable.remove(sidHash)
+            throw error
+          }
+        } finally { publishing.delete(record) }
+      }
+      publish(record)
       return { username: name, cookie: setCookie(sid, Math.floor(ttl / 1000)) }
     }
     const rateState = (state: Attempts | undefined, at: number): Attempts => {
@@ -459,15 +524,16 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
         if (!snapshot && !sql) return undefined
         const ticket = Object.freeze({})
         restartSessions.set(ticket, { file, secure, ttl, snapshot, ...(sql?{directory:JSON.stringify(sql.keys)}:{}),
-          sessions: [...sessions.values()].filter(record => record.expiresAt > now()),
+          sessions: durable ? [] : [...sessions.values()].filter(record => record.expiresAt > now()),
           attempts: [...attempts], globalAttempts })
         return ticket
       },
       async state(input, guard) {
         try {
-          check(guard); const value = credentials(input), actor = session(value)?.principal
+          check(guard); const value = credentials(input)
           const works = tokenWorks(value.token)
           const hasUser=sql?await sql.hasUsers():store.length>0
+          const actor = session(value)?.principal
           const identity=actor && issued.get(actor.id)?.identity
           check(guard)
           return { hasUser, ...(actor && identity?{identity:{...identity,sessionEpoch:digest(actor.id)}}:{}), username: actor?.username ?? null, tokenWorks: works,
@@ -511,6 +577,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
           if (action === 'logout') {
             const record = session(value)
             check(context)
+            if (durable && record?.sidHash) await durable.remove(record.sidHash)
             if (record) revoke(record)
             if (context.principal?.via === 'token' && tokenWorks(value.token) && publicCurrent(context.principal)) issued.delete(context.principal.id)
             return { cookie: setCookie('', 0) }
@@ -524,7 +591,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
             const hashed=await hash(password(body.password),salt,context,expected)
             const user={username:name,salt,hash:hashed,createdAt:new Date(now()).toISOString()}
             const identity=await sql.register(user,()=>check(context),body.code)
-            check(context); success(); return issueSession(name,identity)
+            check(context); success(); return await issueSession(name,context,identity)
           }
           if (action === 'setup') {
             if (sql ? await sql.hasUsers() : store.length) return fail('conflict')
@@ -537,12 +604,12 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
             if (sql) {
               const identity=await sql.register({username:name,salt,hash:hashed,createdAt:new Date(now()).toISOString()},()=>check(context))
               options.setupTicket?.consume()
-              check(context); success(); return issueSession(name,identity)
+              check(context); success(); return await issueSession(name,context,identity)
             }
             write([{ username: name, salt, hash: hashed, createdAt: new Date(now()).toISOString() }], context,
               containerSetup ? () => { if (!setupAllowed()) fail('conflict') } : undefined)
             options.setupTicket?.consume()
-            check(context); success(); return issueSession(name)
+            check(context); success(); return await issueSession(name,context)
           }
           if (action === 'login') {
             const name = username(body.username), secret = password(body.password, 1)
@@ -552,7 +619,7 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
             const hashed = await hash(secret, user?.salt ?? '00000000000000000000000000000000', context, expected)
             if (!user || !secureEqual(hashed, user.hash)) return fail('unauthorized')
             const identity=found && await sql!.identity(found.userId,found.revision)
-            check(context); success(); return issueSession(user.username,identity)
+            check(context); success(); return await issueSession(user.username,context,identity,found?.revision)
           }
           const record = session(value)
           if (!record || !context.principal || context.principal.id !== record.principal.id || !publicCurrent(context.principal)) return fail('unauthorized')
@@ -576,7 +643,11 @@ export async function openStandaloneAgentConsoleAuth(options: StandaloneAgentCon
       async close() { unsubscribe?.(); closed = true; passwords.close(); options.setupTicket?.consume(); revokeAll() },
     }
     return Object.freeze(result)
-  } catch (error) { if (error instanceof AgentConsoleError) throw error; return fail('unavailable') }
+  } catch (error) {
+    unsubscribe?.()
+    if (error instanceof AgentConsoleError) throw error
+    return fail('unavailable')
+  }
 }
 
 export const createStandaloneAgentConsoleAuth = openStandaloneAgentConsoleAuth

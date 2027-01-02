@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
@@ -42,6 +42,12 @@ test('platform logical archive restores frozen authority, workflow and unknown a
     await backend.migrations.migratePlatform(db, 'apply')
     await db.execute('INSERT INTO platform_users VALUES (?,?,?,?,?,?,?)', [...scoped, 'owner', 'owner', 1, 1])
     await db.execute('INSERT INTO identity_bindings VALUES (?,?,?,?,?,?,?)', [...scoped, 'external', 'owner', 'channel', 0])
+    for (const kind of ['console_session', 'enrollment_ticket', 'user_invite', 'user_profile']) {
+      await insertFixture(db, 'platform_documents', { document_kind: kind, document_id: 'one', payload_json: '{}', revision_no: 1 })
+    }
+    for (const state of ['upgrade_issued', 'upgrade_claimed']) {
+      await insertFixture(db, 'node_operations', { record_id: state, state_code: state, revision_no: 1, payload_json: '{}' })
+    }
     await insertFixture(db, 'platform_roles', { role_id: 'custom', role_name: 'Archive custom role', permissions_json: '["tasks.read.own"]', revision_no: 4 })
     await insertFixture(db, 'platform_user_roles', { user_id: 'owner', role_id: 'custom' })
     await insertFixture(db, 'platform_external_clients', { client_id: 'client', client_name: 'Archive client',
@@ -86,6 +92,19 @@ test('platform logical archive restores frozen authority, workflow and unknown a
   const local = new DatabaseSync(target)
   try {
     assert.equal(verifyPlatformState(local), 35)
+    const checkFrozen = (handle, counts) => {
+      assert.equal(counts.platform_documents, 3)
+      assert.equal(counts.node_operations, 1)
+      assert.deepEqual(handle.prepare('SELECT document_kind FROM platform_documents ORDER BY document_kind').all()
+        .map(row => row.document_kind), ['frozen_invite', 'user_profile'])
+      assert.deepEqual(handle.prepare('SELECT state_code,revision_no FROM node_operations ORDER BY record_id').all()
+        .map(row => [row.state_code, row.revision_no]), [['upgrade_claimed', 1], ['upgrade_revoked', 2]])
+    }
+    checkFrozen(local, restored.frozen)
+    const direct = path.join(root, 'direct.sqlite')
+    copyFileSync(source, direct)
+    const sqlite = new DatabaseSync(direct)
+    try { checkFrozen(sqlite, freezePlatformState(sqlite)) } finally { sqlite.close() }
     assert.deepEqual(local.prepare('SELECT delivered_ms FROM platform_notices ORDER BY delivered_ms').all()
       .map(row => row.delivered_ms), [-1, -1, -1, 42])
     assert.equal(local.prepare('SELECT state_code FROM account_reservations').get().state_code, 'UNKNOWN')
@@ -118,6 +137,8 @@ test('platform logical archive restores frozen authority, workflow and unknown a
       }
     } finally { original.close() }
     const refrozen = freezePlatformState(local)
+    assert.equal(refrozen.platform_documents, 0)
+    assert.equal(refrozen.node_operations, 0)
     assert.equal(refrozen.p3_memory_commitments, 0)
     assert.equal(refrozen.platform_external_clients, 0)
     assert.equal(refrozen.platform_task_runs, 0)

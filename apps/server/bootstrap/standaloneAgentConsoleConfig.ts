@@ -21,6 +21,7 @@ export interface StandaloneAgentConsoleConfig {
   readonly allowSetup: boolean
   readonly containerSetup: boolean
   readonly secureCookies: boolean
+  readonly sessionTtlMs?: number
   readonly qqLogin: readonly StandaloneQqLoginConfig[]
 }
 
@@ -29,9 +30,12 @@ export function readStandaloneAgentConsoleConfig(value: unknown, options: {
 }): StandaloneAgentConsoleConfig {
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw new Error('console 必须是配置对象')
   const raw = (value ?? {}) as Record<string, unknown>
-  if (Object.keys(raw).some(key => !['enabled', 'host', 'port', 'frontendDir', 'userFile', 'tokenEnv', 'legacyUserFile', 'allowSetup', 'containerSetup', 'secureCookies', 'qqLogin'].includes(key)) ||
+  if (Object.keys(raw).some(key => !['enabled', 'host', 'port', 'frontendDir', 'userFile', 'tokenEnv', 'legacyUserFile', 'allowSetup', 'containerSetup', 'secureCookies', 'sessionTtlMs', 'qqLogin'].includes(key)) ||
       ['enabled', 'allowSetup', 'containerSetup', 'secureCookies'].some(key => raw[key] !== undefined && typeof raw[key] !== 'boolean')) throw new Error('console 包含无效字段')
   const enabled = raw.enabled === true
+  const ttl = raw.sessionTtlMs
+  if (ttl !== undefined && (typeof ttl !== 'number' || !Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 30 * 86_400_000))
+    throw new Error('console.sessionTtlMs must be between 1000 and 2592000000 milliseconds')
   const host = raw.host === undefined ? '127.0.0.1' : raw.host
   if (typeof host !== 'string' || !['127.0.0.1', '::1', '0.0.0.0', '::'].includes(host)) throw new Error('console.host 仅支持显式监听地址')
   const port = raw.port === undefined ? 8787 : raw.port
@@ -81,6 +85,7 @@ export function readStandaloneAgentConsoleConfig(value: unknown, options: {
     return path.resolve(options.directory, value)
   }
   return Object.freeze({ enabled, host, port: Number(port),
+    ...(ttl !== undefined ? { sessionTtlMs: ttl } : {}),
     frontendDir: file('frontendDir', fileURLToPath(new URL('../../../console/frontend/dist/', import.meta.url))), userFile: file('userFile', path.join(options.dataDir, 'console', 'users.json')),
     ...(tokenEnv ? { tokenEnv } : {}), ...(raw.legacyUserFile === undefined ? {} : { legacyUserFile: file('legacyUserFile') }),
     allowSetup: raw.allowSetup === true, containerSetup: raw.containerSetup === true, secureCookies: raw.secureCookies === true, qqLogin: Object.freeze(qqLogin) })

@@ -176,6 +176,11 @@ function* freezeOperations(tables, now) {
   for (const table of tables) {
     const rule = changes[table]
     if (rule) yield { table, text: 'UPDATE ' + table + ' SET ' + rule[0] + ' WHERE ' + rule[1], values: rule[2] ? [now] : [] }
+    // A restored installation must never accept proof of a login or an unclaimed pairing from the source.
+    if (table === 'platform_documents') yield { table, values: [],
+      text: "DELETE FROM platform_documents WHERE document_kind IN ('console_session','enrollment_ticket')" }
+    if (table === 'node_operations') yield { table, values: [now],
+      text: "UPDATE node_operations SET state_code='upgrade_revoked',revision_no=revision_no+1,updated_ms=? WHERE state_code='upgrade_issued'" }
   }
 }
 function jsonQuery(table, rule) {
@@ -204,7 +209,9 @@ export function freezePlatformState(db, now = Date.now()) {
   const counts = {}
   db.exec('BEGIN IMMEDIATE')
   try {
-    for (const operation of freezeOperations(tables, now)) counts[operation.table] = Number(db.prepare(operation.text).run(...operation.values).changes)
+    for (const { table, text, values } of freezeOperations(tables, now)) {
+      counts[table] = (counts[table] ?? 0) + Number(db.prepare(text).run(...values).changes)
+    }
     for (const [table, rule] of Object.entries(jsonFreezes)) {
       if (!tables.includes(table)) continue
       counts[table] = 0
@@ -221,7 +228,9 @@ export function freezePlatformState(db, now = Date.now()) {
 export async function freezePlatformSql(tx, tables, now = Date.now()) {
   time(now)
   const counts = {}
-  for (const operation of freezeOperations(tables, now)) counts[operation.table] = await tx.execute(operation.text, operation.values)
+  for (const { table, text, values } of freezeOperations(tables, now)) {
+    counts[table] = (counts[table] ?? 0) + await tx.execute(text, values)
+  }
   for (const [table, rule] of Object.entries(jsonFreezes)) {
     if (!tables.includes(table)) continue
     counts[table] = 0

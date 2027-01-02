@@ -25,6 +25,7 @@ type Node = {
   pending?: Intent
   executionId?: string
   invitationId?: string
+  fileWriteApprovalExpired?: true
 }
 type State = { status: string; version: number; node: Node }
 type Row = { state_code: string; revision_no: number | bigint; payload_json: string }
@@ -138,6 +139,27 @@ export function createPlatformNodeOperations(options: Options) {
       return { status, version: current.version + 1, node }
     }, { mode: 'write' })
   }
+
+  async function expirePending(current: State | undefined, context?: Guard) {
+    while (current?.status === 'pending' && current.node.pending) {
+      const { pending, ...node } = current.node
+      const expired = pending.expiresAt <= now()
+      const lostWrite = pending.operation === 'sftp_file_write' && !volatileWrites.has(pending.taskId)
+      if (!expired && !lostWrite) break
+      try {
+        const settled = await commit(current, 'idle', 'expired',
+          lostWrite && !expired ? { ...node, fileWriteApprovalExpired: true } : node, context)
+        volatileWrites.delete(pending.taskId)
+        return settled
+      } catch (error) {
+        if (!(error instanceof AgentConsoleError) || error.code !== 'conflict') throw error
+        guard(context)
+        current = await get(node.deviceId)
+      }
+    }
+    return current
+  }
+
   function stageRelease() {
     if (!options.enrollment || options.enrollment.upgradeReady?.() === false) return err('unavailable')
     try { return loadHeadlessRelease(env) } catch { return err('unavailable') }
@@ -148,7 +170,9 @@ export function createPlatformNodeOperations(options: Options) {
   async function list() {
     const configured = devices.nodesList()
     const rows = await all()
-    const nodes = await Promise.all(rows.filter(row => row.status !== 'registering').map(async row => {
+    const nodes = await Promise.all(rows.map(async state => {
+      const row = await expirePending(state)
+      if (!row || row.status === 'registering' || row.status === 'retired') return
       const node = row.node
       const pending = row.status === 'pending' && node.pending && node.pending.expiresAt > now() ? node.pending : undefined
       const uncertain = ['unknown', 'quarantined', 'reconciling'].includes(row.status) ||
@@ -158,6 +182,7 @@ export function createPlatformNodeOperations(options: Options) {
         status: uncertain ? 'unknown' : row.status === 'running' ? 'running' : 'on_demand',
         capabilities, fingerprint: node.fingerprint, upgrade: await upgrade(node),
         ...(pending ? { pending } : {}),
+        ...(node.fileWriteApprovalExpired ? { fileWriteApprovalExpired: true as const } : {}),
         ...(uncertain && node.pending && node.executionId ? { unknown: {
           taskId: node.pending.taskId, executionId: node.executionId, operation: node.pending.operation,
         } } : {}),
@@ -168,7 +193,7 @@ export function createPlatformNodeOperations(options: Options) {
     if (sshReady && options.enrollment) {
       try { stageRelease().artifact.fill(0); upgradeReady = true } catch { /* Release evidence gates installation. */ }
     }
-    return { ...configured, nodes: [...configured.nodes, ...nodes], sshReady, upgradeReady }
+    return { ...configured, nodes: [...configured.nodes, ...nodes.filter(node => node !== undefined)], sshReady, upgradeReady }
   }
 
   async function add(body: Record<string, unknown>, context?: Guard) {
@@ -225,10 +250,15 @@ export function createPlatformNodeOperations(options: Options) {
       ...(isFile ? { path: location as string } : {}), ...(isWrite ? { contentSha256: digest(content as string) } : {}),
       ...(sha256 ? { artifactSha256: sha256 } : {}),
     }
-    const { executionId: _executionId, ...node } = current.node
-    await commit(current, 'pending', 'requested', { ...node, pending }, context)
+    const { executionId: _executionId, fileWriteApprovalExpired: _expiredWrite, ...node } = current.node
     for (const [id, value] of volatileWrites) if (value.expiresAt <= now()) volatileWrites.delete(id)
     if (isWrite) volatileWrites.set(pending.taskId, { content: content as string, expiresAt: pending.expiresAt })
+    try {
+      await commit(current, 'pending', 'requested', { ...node, pending }, context)
+    } catch (error) {
+      volatileWrites.delete(pending.taskId)
+      throw error
+    }
     return { status: 'pending', taskId: pending.taskId, approvalId: pending.approvalId, expiresAt: pending.expiresAt }
   }
 
@@ -310,14 +340,10 @@ export function createPlatformNodeOperations(options: Options) {
     if (body.action === 'add') return add(body, context)
     const { deviceId } = body
     if (typeof deviceId !== 'string' || !nodeId.test(deviceId)) return err()
-    let current = await get(deviceId)
+    let current = await expirePending(await get(deviceId), context)
     if (!current || current.status === 'retired' || current.status === 'quarantined') return err('conflict')
     const intent = current.node.pending
-    if (current.status === 'pending' && intent && intent.expiresAt <= now()) {
-      volatileWrites.delete(intent.taskId)
-      const { pending: _pending, ...node } = current.node
-      current = await commit(current, 'idle', 'expired', node, context)
-    } else if (['running', 'reconciling'].includes(current.status) && intent && intent.expiresAt <= now()) {
+    if (['running', 'reconciling'].includes(current.status) && intent && intent.expiresAt <= now()) {
       current = await commit(current, 'unknown', 'lease_expired', current.node, context)
     }
     const node = current.node

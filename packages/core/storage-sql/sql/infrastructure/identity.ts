@@ -16,6 +16,20 @@ export const capabilities = ['personal.devices','personal.models','host.workspac
 export const defaultCapabilities = capabilities.slice(0,3)
 export const devicePermissions = ['read','execute','administer'] as const
 
+export interface CapabilityGrant { permissions_json:string; revoked_ms:number; expires_ms:number }
+export function effectiveCapabilities(role: string, grant?: CapabilityGrant) {
+  const allowed: unknown = role === 'owner' ? capabilities : !grant ? defaultCapabilities :
+    Number(grant.revoked_ms) || (Number(grant.expires_ms) && Number(grant.expires_ms) <= Date.now()) ? [] :
+    JSON.parse(grant.permissions_json)
+  return Object.freeze(capabilities.filter(p => Array.isArray(allowed) && allowed.includes(p)))
+}
+
+/** Session documents live in the directory partition, including those of non-root users. */
+export function revokeConsoleSessions(tx: SqlExecutor, root: DataScope, userId: string) {
+  return tx.execute("DELETE FROM platform_documents WHERE tenant_id=? AND owner_user_id=? AND document_kind='console_session' AND actor_user_id=?",
+    [root.tenantId, root.ownerUserId, userId])
+}
+
 export function hasCapability(actor: AuthorizationContext, capability: typeof capabilities[number]) {
   return actor.role === 'owner' || actor.capabilities?.includes(capability) === true
 }
@@ -68,12 +82,9 @@ export class PlatformAuthority implements Authorizer {
         (binding ? Number(binding.disabled_ms) !== 0 : this.scope.ownerUserId !== this.rootScope.ownerUserId)) {
       throw new Error('Inactive platform identity')
     }
-    const grant = await tx.one<{permissions_json:string; revoked_ms:number; expires_ms:number}>(
+    const grant = await tx.one<CapabilityGrant>(
       'SELECT permissions_json,revoked_ms,expires_ms FROM collaborator_grants' + where + ' AND grant_id=?',
       [...keys,'caps:'+this.scope.ownerUserId])
-    const allowed: string[] = row.user_role === 'owner' ? [...capabilities] : !grant ? [...defaultCapabilities] :
-      Number(grant.revoked_ms) || (Number(grant.expires_ms) && Number(grant.expires_ms) <= Date.now()) ? [] :
-      JSON.parse(grant.permissions_json)
     const acl = await tx.query<{resource_id:string; permissions_json:string}>(
       'SELECT resource_id,permissions_json FROM resource_acl' + where + " AND resource_kind='device' ORDER BY resource_id",keys)
     const deviceAcl: Record<string,readonly string[]> = Object.create(null)
@@ -81,7 +92,7 @@ export class PlatformAuthority implements Authorizer {
       const permissions: unknown = JSON.parse(item.permissions_json)
       if (Array.isArray(permissions)) deviceAcl[item.resource_id] = Object.freeze(devicePermissions.filter(p=>permissions.includes(p)))
     }
-    return { row, role:row.user_role, capabilities:Object.freeze(capabilities.filter(p=>Array.isArray(allowed) && allowed.includes(p))),
+    return { row, role:row.user_role, capabilities:effectiveCapabilities(row.user_role, grant),
       deviceAcl:Object.freeze(deviceAcl) }
   }
 

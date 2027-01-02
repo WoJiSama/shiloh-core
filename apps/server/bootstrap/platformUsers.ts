@@ -3,7 +3,8 @@ import type { AuthorizationContext } from '../../../packages/core/contracts/auth
 import { AgentConsoleError, type ConsoleIdentity } from '../../../packages/core/contracts/agentConsole.js'
 import type { SqlDatabase, SqlExecutor } from '../../../packages/core/contracts/persistence.js'
 import type { WorkflowRun } from '../../../packages/core/contracts/workflows.js'
-import { PlatformAuthority, ScopedDocuments, capabilities, defaultCapabilities, devicePermissions } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { PlatformAuthority, ScopedDocuments, capabilities, defaultCapabilities, devicePermissions, revokeConsoleSessions } from '../../../packages/core/storage-sql/sql/infrastructure/identity.js'
+import { PlatformConsoleSessions } from './platformConsoleSessions.js'
 import { BusinessTaskAccess } from '../../../packages/core/storage-sql/tasks/infrastructure/businessTaskAccess.js'
 import { newConsoleCredential, type ConsoleCredential } from './standaloneAgentConsoleAuth.js'
 
@@ -23,6 +24,7 @@ function selection(value:unknown, allowed:readonly string[]) {
 export class PlatformUsers {
   private readonly docs:ScopedDocuments
   readonly taskAccess:BusinessTaskAccess
+  readonly sessions:PlatformConsoleSessions
   readonly keys:readonly [string,string]
   private readonly listeners = new Set<(userId:string, inactive?:boolean)=>void>()
   constructor(private db:SqlDatabase, readonly auth:PlatformAuthority, private readonly resources:()=>string[]) {
@@ -30,6 +32,7 @@ export class PlatformUsers {
     this.keys=[tenantId,ownerUserId]
     this.docs=new ScopedDocuments(db,auth.rootScope)
     this.taskAccess=new BusinessTaskAccess(db,auth,userId=>this.changed(userId))
+    this.sessions=new PlatformConsoleSessions(db,auth,this.taskAccess)
   }
   subscribe(listener:(userId:string, inactive?:boolean)=>void) {
     this.listeners.add(listener)
@@ -126,12 +129,14 @@ export class PlatformUsers {
   private async bump(tx:SqlExecutor,userId:string,actorId:string) {
     if (await tx.execute('UPDATE platform_users SET actor_user_id=?,policy_revision=policy_revision+1,grant_generation=grant_generation+1 WHERE '+
       partition+' AND user_id=?',[actorId,...this.keys,userId])!==1) return conflict()
+    await revokeConsoleSessions(tx,this.auth.rootScope,userId)
   }
   async password(identity:ConsoleIdentity,credential:ConsoleCredential,revision:number,guard:()=>void) {
     await this.db.transaction(async tx=>{
       await this.lock(tx)
       const row=(await this.rows(tx)).find(r=>r.user_id===identity.userId)
-      if (identity.tenantId!==this.keys[0] || !row || Number(row.disabled_ms) || Number(row.policy_revision)!==identity.policyRevision) return denied()
+      if (identity.tenantId!==this.keys[0] || !row || Number(row.disabled_ms) || Number(row.policy_revision)!==identity.policyRevision ||
+          row.user_role!==identity.role || Number(row.grant_generation)!==identity.grantGeneration) return denied()
       await this.docs.save('console_credential',identity.userId,credential,revision,tx)
       await this.bump(tx,identity.userId,identity.userId)
       guard()
@@ -188,6 +193,7 @@ export class PlatformUsers {
       throw new AgentConsoleError('user_has_unresolved_work')
     }
 
+    await revokeConsoleSessions(tx,this.auth.rootScope,userId)
     for (const ownerId of [this.keys[1],userId]) {
       const keys=[this.keys[0],ownerId,userId]
       await tx.execute('DELETE FROM platform_user_roles WHERE '+partition+' AND user_id=?',keys)
