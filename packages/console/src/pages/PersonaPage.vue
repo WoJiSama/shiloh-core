@@ -10,6 +10,7 @@ import {
   NCollapseItem,
   NInput,
   NSelect,
+  NSkeleton,
   NTab,
   NTabs,
   NTag,
@@ -17,8 +18,10 @@ import {
   useMessage
 } from 'naive-ui'
 import IdentityLabel from '../components/IdentityLabel.vue'
-import { botLabel, groupLabel } from '../lib/identities'
+import { entityName } from '../lib/identities'
 import { api } from '../lib/api'
+import { publicError } from '../domains/resource'
+import { useShilohText } from '../lib/shilohI18n'
 import { useUnsavedGuard } from '../composables/useUnsavedGuard'
 import PageHeader from '../components/PageHeader.vue'
 import PageState from '../components/PageState.vue'
@@ -64,40 +67,135 @@ interface Account {
   running?: boolean
 }
 const props = defineProps<{ initialPersonaId?: string }>()
-const fields: SchemaFieldDefinition[] = [
+const { s, isEn, locale, fmt, formatCount } = useShilohText()
+const pageCopy = computed(() => isEn.value ? {
+  title: 'Personas',
+  standaloneDescription: 'Manage reusable persona templates and assign them to existing agents. Changes take effect after a service restart.',
+  legacyDescription: 'Maintain personas and assign them to accounts, groups, and direct messages.',
+  category: 'Agent settings', refresh: 'Refresh persona library', add: 'New persona',
+  loadFailed: 'Unable to load the persona library',
+  refreshTitle: 'Refresh the persona library?', refreshHelp: 'Your drafts stay in place while the latest server version loads.',
+  refreshDraft: 'Refresh and keep drafts', continue: 'Continue editing',
+  newName: 'New persona', untitled: 'Untitled persona', useDefault: 'Use global default',
+  deleteTitle: 'Delete “{name}”?', removePersona: 'Delete persona', deleteA11y: 'Delete persona {name}',
+  deleteUsed: 'Saving removes this persona and its {count} bindings. The remaining bindings determine which persona is used.',
+  deleteUnused: 'Saving removes this persona. It has no bindings.',
+  invalidBinding: 'Enter a valid numeric account or group number.', choosePersona: 'Choose a persona to add a binding.',
+  saved: 'Persona library and bindings saved. Changes are active.', savedToast: 'Persona library and bindings saved',
+  savedWithDraft: 'Saved. Later edits remain in your draft.', saveFailed: 'Unable to save. Your draft is still available.',
+  saveConflict: 'The persona library changed on the server. Refresh and keep your draft before saving again.',
+  discardTitle: 'Discard changes to personas and bindings?', discardHelp: 'Drafts in the default configuration are saved separately.',
+  count: '{count} personas', accountCount: '{count} account bindings', groupCount: '{count} group bindings',
+  bindingCount: '{count} bindings', pending: 'Unsaved changes', synced: 'Synced', draft: ' · Draft',
+  library: 'Library', bindings: 'Account & conversation bindings', defaultTab: 'Default persona & profiles',
+  list: 'Persona list', search: 'Search personas', defaultHint: 'Provides the default fields for other personas',
+  noMatches: 'No matching personas', noPersonas: 'No additional personas',
+  inheritHelp: 'Fields inherit from the global default. A customized empty value overrides the default.',
+  name: 'Persona name', nameHint: 'Enter a name for this persona', inherit: 'Use inherited value',
+  inherited: 'Inherits the global default', customize: 'Customize', id: 'Persona ID', uniqueId: 'Unique ID',
+  idHelp: 'Changing the ID updates bindings on this page. Use a unique ID other than default.',
+  emptyTitle: 'Create a persona', emptyHint: 'Give it a name. The other fields can inherit from the global default.',
+  priority: 'Binding order', conversation: 'Group or direct message', accountDefault: 'Account default', globalDefault: 'Global default',
+  priorityHint: 'Conversations use the account persona unless they have an explicit binding. Choose Use global default to clear the binding at that level.',
+  accountsFailed: 'Unable to load accounts. You can add an account binding manually.',
+  accounts: 'Agent accounts', accountHint: 'Default persona for each account', manualAccount: 'Manually configured account',
+  running: 'Running', stopped: 'Stopped', unbind: 'Remove binding', noAccounts: 'No accounts found. Add one below.',
+  accountBinding: 'Persona for account {id}', newAccount: 'Agent QQ number', addAccount: 'QQ number for new account binding',
+  newAccountPersona: 'Persona for new account binding', addBinding: 'Add binding',
+  groups: 'Group bindings', groupHint: 'The selected persona takes priority in this group', group: 'Group',
+  groupBinding: 'Persona for group {id}', noGroups: 'Groups use the account default until assigned a persona.',
+  groupNumber: 'Group number', addGroup: 'Group number for new binding', newGroupPersona: 'Persona for new group binding',
+  direct: 'Direct message binding', directHint: 'Applies to all direct messages', directPreferred: 'Preferred persona for direct messages',
+  directPersona: 'Persona for all direct messages', directFallback: 'A direct message binding takes priority over each account’s default persona.',
+  unknownAccount: 'Name unavailable', unknownGroup: 'Group name unavailable',
+  nameRequired: 'Give persona {number} a name.', idRequired: '{name} needs a unique ID other than default.',
+  duplicateId: 'Persona ID {id} is already in use.', duplicateName: 'Persona name {name} is already in use.',
+  invalidField: '{persona} · Check {field}.',
+  identity: 'Identity', identityHint: 'Describe the persona’s role and relationships', tone: 'Tone', toneHint: 'For example, casual and chatty',
+  style: 'Speech style', interests: 'Interests and topics', boundaries: 'Boundaries', notes: 'Notes',
+  moods: 'Playful moods', moodHelp: 'A mood can affect a reply at random. A probability of 0.05–0.2 is typical, with a 10-minute cooldown per group.',
+  moodName: 'Mood name', moodPrompt: 'Mood prompt', probability: 'Probability',
+} : {
+  title: '人设',
+  standaloneDescription: '维护人设模板，为现有 agent 分配人设，保存后重启服务生效。',
+  legacyDescription: '维护角色身份，按机器人账号、群聊与私聊建立绑定。',
+  category: '机器人能力', refresh: '刷新人设库', add: '新建人设', loadFailed: '人设库加载失败',
+  refreshTitle: '刷新人设库？', refreshHelp: '草稿会保留，服务器版本将重新载入。默认配置页的草稿也会继续保留。',
+  refreshDraft: '刷新并保留草稿', continue: '继续编辑',
+  newName: '新人设', untitled: '未命名人设', useDefault: '使用全局默认',
+  deleteTitle: '删除人设「{name}」？', removePersona: '删除人设', deleteA11y: '删除人设{name}',
+  deleteUsed: '保存后生效。关联的 {count} 个绑定将解除，按剩余绑定优先级回退。',
+  deleteUnused: '保存后生效。此人设目前没有关联绑定。',
+  invalidBinding: '请输入有效的数字账号或群号', choosePersona: '默认无需额外绑定，请选择一个人设',
+  saved: '人设库与绑定已保存，立即热生效', savedToast: '人设库与绑定已保存',
+  savedWithDraft: '已保存本次提交，后续编辑仍留在草稿中', saveFailed: '保存失败，草稿已保留',
+  saveConflict: '人设库已变更，请刷新并保留草稿后再保存。',
+  discardTitle: '放弃人设库和绑定修改？', discardHelp: '默认配置页有独立草稿，不会被这次操作清除。',
+  count: '{count} 套人设', accountCount: '{count} 个账号绑定', groupCount: '{count} 个群绑定',
+  bindingCount: '{count} 个绑定', pending: '有待保存修改', synced: '已同步', draft: ' · 草稿',
+  library: '人设库', bindings: '账号与会话绑定', defaultTab: '默认人设与画像',
+  list: '人设列表', search: '搜索人设', defaultHint: '所有人设的字段回退来源',
+  noMatches: '没有匹配的人设', noPersonas: '还没有额外人设',
+  inheritHelp: '未自定义的字段会继承全局默认。自定义空值会覆盖默认内容。',
+  name: '人设名字', nameHint: '给这个角色起个名字', inherit: '恢复继承',
+  inherited: '继承全局默认', customize: '自定义', id: '人设标识', uniqueId: '唯一标识',
+  idHelp: '修改标识会同步调整本页已有绑定。标识不可为空、重复或使用 default。',
+  emptyTitle: '创建一个有自己身份的人设', emptyHint: '只需要填写名字，其余字段可以继承全局默认。',
+  priority: '绑定生效顺序', conversation: '群绑定 / 私聊绑定', accountDefault: '账号默认', globalDefault: '全局默认',
+  priorityHint: '没有显式会话绑定时使用账号人设。选择“使用全局默认”会解除该级绑定，再按剩余优先级回退。',
+  accountsFailed: '账号列表暂时无法加载，可以手动添加账号绑定。',
+  accounts: '机器人账号', accountHint: '账号的默认身份', manualAccount: '手动配置的账号',
+  running: '运行中', stopped: '已停止', unbind: '解除绑定', noAccounts: '尚未发现账号，可在下面手动添加。',
+  accountBinding: '账号{id}绑定人设', newAccount: '机器人 QQ 号', addAccount: '新增绑定的机器人 QQ 号',
+  newAccountPersona: '新增账号绑定的人设', addBinding: '添加绑定',
+  groups: '群聊绑定', groupHint: '群内优先使用指定人设', group: '群聊',
+  groupBinding: '群{id}绑定人设', noGroups: '还没有群绑定，群聊将使用账号默认人设。',
+  groupNumber: '群号', addGroup: '新增绑定的群号', newGroupPersona: '新增群绑定的人设',
+  direct: '私聊绑定', directHint: '适用于所有私聊', directPreferred: '所有私聊的优先人设',
+  directPersona: '所有私聊的人设', directFallback: '显式私聊绑定优先于账号默认；未绑定时每个账号使用自己的默认人设。',
+  unknownAccount: '昵称未获取', unknownGroup: '群名未获取',
+  nameRequired: '第 {number} 个人设需要填写名字', idRequired: '{name}需要一个非 default 的标识',
+  duplicateId: '人设标识 {id} 重复', duplicateName: '人设名字 {name} 重复',
+  invalidField: '{persona} · 请检查{field}',
+  identity: '身份定位', identityHint: '在聊天中的身份、关系和角色', tone: '语气', toneHint: '例如：熟人、随意、会碎碎念',
+  style: '说话风格', interests: '偏好与话题', boundaries: '固定边界', notes: '其他备注',
+  moods: '调皮心情时刻', moodHelp: '每条回复按概率着色一次心情；建议概率 0.05～0.2，同群 10 分钟冷却。',
+  moodName: '心情名', moodPrompt: '心情提示', probability: '触发概率',
+})
+const fields = computed<SchemaFieldDefinition[]>(() => [
   {
     field: 'identity',
-    label: '身份定位',
+    label: pageCopy.value.identity,
     component: 'InputTextArea',
-    props: { placeholder: '在聊天中的身份、关系和角色' }
+    props: { placeholder: pageCopy.value.identityHint }
   },
   {
     field: 'tone',
-    label: '语气',
+    label: pageCopy.value.tone,
     component: 'InputTextArea',
-    props: { placeholder: '例如：熟人、随意、会碎碎念' }
+    props: { placeholder: pageCopy.value.toneHint }
   },
-  { field: 'speechStyle', label: '说话风格', component: 'GTags' },
-  { field: 'preferences', label: '偏好与话题', component: 'GTags' },
-  { field: 'boundaries', label: '固定边界', component: 'GTags' },
-  { field: 'notes', label: '其他备注', component: 'InputTextArea' },
+  { field: 'speechStyle', label: pageCopy.value.style, component: 'GTags' },
+  { field: 'preferences', label: pageCopy.value.interests, component: 'GTags' },
+  { field: 'boundaries', label: pageCopy.value.boundaries, component: 'GTags' },
+  { field: 'notes', label: pageCopy.value.notes, component: 'InputTextArea' },
   {
     field: 'moods',
-    label: '调皮心情时刻',
+    label: pageCopy.value.moods,
     component: 'GSubForm',
-    help: '每条回复按概率着色一次心情；建议概率 0.05～0.2，同群 10 分钟冷却。',
+    help: pageCopy.value.moodHelp,
     subFields: [
-      { field: 'name', label: '心情名', component: 'Input', required: true },
-      { field: 'hint', label: '心情提示', component: 'InputTextArea', required: true },
+      { field: 'name', label: pageCopy.value.moodName, component: 'Input', required: true },
+      { field: 'hint', label: pageCopy.value.moodPrompt, component: 'InputTextArea', required: true },
       {
         field: 'probability',
-        label: '触发概率',
+        label: pageCopy.value.probability,
         component: 'InputNumber',
         props: { min: 0.01, max: 1, step: 0.01 }
       }
     ]
   }
-]
+])
 const blank = (): LibraryState => ({
   personas: [],
   groupBindings: {},
@@ -111,9 +209,10 @@ const view = ref<LibraryView | null>(null),
 const loading = ref(true),
   saving = ref(false),
   error = ref(''),
-  accountError = ref(''),
-  saved = ref(''),
+  accountError = ref(false),
+  saved = ref(false),
   conflict = ref(false)
+const loadFailure = ref<unknown>()
 const tab = ref('library'),
   defaultsOpened = ref(false),
   selectedId = ref(''),
@@ -183,9 +282,9 @@ const filtered = computed(() =>
   )
 )
 const options = computed(() => [
-  { label: '使用全局默认', value: 'default' },
+  { label: pageCopy.value.useDefault, value: 'default' },
   ...draft.value.personas.map((persona) => ({
-    label: persona.name || '未命名人设',
+    label: persona.name || pageCopy.value.untitled,
     value: persona.id
   }))
 ])
@@ -202,20 +301,21 @@ const validation = computed(() => {
     ids = new Set<string>(),
     names = new Set<string>()
   draft.value.personas.forEach((persona, index) => {
-    if (!persona.name.trim()) failures.push(`第 ${index + 1} 个人设需要填写名字`)
+    if (!persona.name.trim()) failures.push(fmt(pageCopy.value.nameRequired, { number: index + 1 }))
     if (!persona.id.trim() || persona.id === 'default')
-      failures.push(`${persona.name || '人设'}需要一个非 default 的标识`)
-    if (ids.has(persona.id)) failures.push(`人设标识 ${persona.id} 重复`)
-    if (names.has(persona.name.trim().toLowerCase())) failures.push(`人设名字 ${persona.name} 重复`)
+      failures.push(fmt(pageCopy.value.idRequired, { name: persona.name || pageCopy.value.title }))
+    if (ids.has(persona.id)) failures.push(fmt(pageCopy.value.duplicateId, { id: persona.id }))
+    if (names.has(persona.name.trim().toLowerCase())) failures.push(fmt(pageCopy.value.duplicateName, { name: persona.name }))
     ids.add(persona.id)
     names.add(persona.name.trim().toLowerCase())
-    for (const field of fields)
-      if (persona[field.field] !== undefined)
-        failures.push(
-          ...validateField(field, persona[field.field]).map(
-            (failure) => `${persona.name} · ${failure}`
-          )
-        )
+    for (const field of fields.value) {
+      if (persona[field.field] === undefined) continue
+      for (const failure of validateField(field, persona[field.field])) {
+        failures.push(isEn.value
+          ? fmt(pageCopy.value.invalidField, { persona: persona.name, field: field.label })
+          : `${persona.name} · ${failure}`)
+      }
+    }
   })
   return failures
 })
@@ -293,6 +393,7 @@ async function load(preserve = false) {
   request = new AbortController()
   loading.value = true
   error.value = ''
+  loadFailure.value = undefined
   try {
     const next = await api<LibraryView>('/api/persona/library', { signal: request.signal })
     if (seq !== generation) return
@@ -303,12 +404,15 @@ async function load(preserve = false) {
       const nextAccounts = await api<{ accounts: Account[] }>('/api/persona/accounts', { signal: request.signal })
       if (seq !== generation) return
       accounts.value = nextAccounts.accounts || []
-      accountError.value = ''
+      accountError.value = false
     } catch (cause: any) {
-      if (cause.name !== 'AbortError') accountError.value = '账号列表暂时无法加载，可以手动添加账号绑定。'
+      if (cause.name !== 'AbortError' && seq === generation) accountError.value = true
     }
   } catch (cause: any) {
-    if (cause.name !== 'AbortError' && seq === generation) error.value = cause.message || '人设库加载失败'
+    if (cause.name !== 'AbortError' && seq === generation) {
+      loadFailure.value = cause
+      error.value = cause.message || pageCopy.value.loadFailed
+    }
   } finally { if (seq === generation) loading.value = false }
 }
 function refresh() {
@@ -317,10 +421,10 @@ function refresh() {
     return
   }
   dialog.warning({
-    title: '刷新人设库？',
-    content: '草稿会保留，服务器版本将重新载入。默认配置页的草稿也会继续保留。',
-    positiveText: '刷新并保留草稿',
-    negativeText: '继续编辑',
+    title: pageCopy.value.refreshTitle,
+    content: pageCopy.value.refreshHelp,
+    positiveText: pageCopy.value.refreshDraft,
+    negativeText: pageCopy.value.continue,
     onPositiveClick: () => load(true)
   })
 }
@@ -330,7 +434,7 @@ function switchTab(value: string) {
 }
 function addPersona() {
   const id = `persona-${newClientId()}`
-  draft.value.personas.push({ id, _clientId: id, name: '新人设' })
+  draft.value.personas.push({ id, _clientId: id, name: pageCopy.value.newName })
   selectedId.value = id
   search.value = ''
   tab.value = 'library'
@@ -343,11 +447,12 @@ function bindingCount(id: string) {
   )
 }
 function deletePersona(persona: Persona) {
+  const count = bindingCount(persona.id)
   dialog.warning({
-    title: `删除人设「${persona.name}」？`,
-    content: `保存后生效。${bindingCount(persona.id) ? `关联的 ${bindingCount(persona.id)} 个绑定将解除，按剩余绑定优先级回退。` : '此人设目前没有关联绑定。'}`,
-    positiveText: '删除人设',
-    negativeText: '取消',
+    title: fmt(pageCopy.value.deleteTitle, { name: persona.name }),
+    content: count ? fmt(pageCopy.value.deleteUsed, { count: formatCount(count) }) : pageCopy.value.deleteUnused,
+    positiveText: pageCopy.value.removePersona,
+    negativeText: s.value.common.cancel,
     onPositiveClick: () => {
       draft.value.personas = draft.value.personas.filter(
         (item) => item._clientId !== persona._clientId
@@ -377,15 +482,23 @@ function setBinding(kind: 'accountBindings' | 'groupBindings', id: string, value
   if (!value || value === 'default') delete draft.value[kind][id]
   else draft.value[kind][id] = value
 }
+function identityName(kind: 'bot' | 'group', id: string, name?: string) {
+  const resolved = entityName(kind, id, name)
+  if (isEn.value) {
+    if (resolved === '昵称未获取') return pageCopy.value.unknownAccount
+    if (resolved === '群名未获取') return pageCopy.value.unknownGroup
+  }
+  return resolved
+}
 function addBinding(kind: 'accountBindings' | 'groupBindings') {
   const id = (kind === 'accountBindings' ? accountId.value : groupId.value).trim()
   const value = kind === 'accountBindings' ? accountPersona.value : groupPersona.value
   if (!/^\d+$/.test(id)) {
-    message.warning('请输入有效的数字账号或群号')
+    message.warning(pageCopy.value.invalidBinding)
     return
   }
   if (value === 'default') {
-    message.warning('默认无需额外绑定，请选择一个人设')
+    message.warning(pageCopy.value.choosePersona)
     return
   }
   setBinding(kind, id, value)
@@ -401,6 +514,7 @@ async function save() {
   const snapshot = clone(draft.value)
   saving.value = true
   error.value = ''
+  loadFailure.value = undefined
   saveRequest = new AbortController()
   try {
     await api('/api/persona/library', {
@@ -411,12 +525,13 @@ async function save() {
     const next = await api<LibraryView>('/api/persona/library', { signal: saveRequest.signal })
     applyView(next, true, snapshot)
     conflict.value = false
-    saved.value = '人设库与绑定已保存，立即热生效'
-    message.success(dirty.value ? '已保存本次提交，后续编辑仍留在草稿中' : '人设库与绑定已保存')
+    saved.value = true
+    message.success(dirty.value ? pageCopy.value.savedWithDraft : pageCopy.value.savedToast)
   } catch (cause: any) {
     if (cause.name !== 'AbortError') {
       conflict.value = cause.status === 409
-      error.value = cause.message || '保存失败，草稿已保留'
+      loadFailure.value = cause
+      error.value = cause.message || pageCopy.value.saveFailed
     }
   } finally {
     saving.value = false
@@ -424,14 +539,15 @@ async function save() {
 }
 function discard() {
   dialog.warning({
-    title: '放弃人设库和绑定修改？',
-    content: '默认配置页有独立草稿，不会被这次操作清除。',
-    positiveText: '放弃修改',
-    negativeText: '继续编辑',
+    title: pageCopy.value.discardTitle,
+    content: pageCopy.value.discardHelp,
+    positiveText: s.value.common.discard,
+    negativeText: pageCopy.value.continue,
     onPositiveClick: () => {
       draft.value = clone(baseline.value)
       error.value = ''
-      saved.value = ''
+      loadFailure.value = undefined
+      saved.value = false
       ensureSelection()
     }
   })
@@ -447,48 +563,55 @@ onBeforeUnmount(() => {
 <template>
   <div ref="root" class="page-stack persona-page">
     <PageHeader
-      title="人设"
-      :description="view?.mode === 'standalone' ? '维护人设模板，为现有 agent 分配人设，保存后重启服务生效。' : '维护角色身份，按机器人账号、群聊与私聊建立绑定。'"
-      eyebrow="机器人能力"
+      :title="pageCopy.title"
+      :description="view?.mode === 'standalone' ? pageCopy.standaloneDescription : pageCopy.legacyDescription"
+      :eyebrow="pageCopy.category"
       ><template #actions
-        ><NButton v-if="view?.mode !== 'standalone'" secondary :disabled="loading || saving" @click="refresh">刷新人设库</NButton
-        ><NButton v-if="view?.mode !== 'standalone'" type="primary" @click="addPersona"
-          ><template #icon><Plus :size="16" /></template>新建人设</NButton
+        ><NButton v-if="view && view.mode !== 'standalone'" secondary :disabled="loading || saving" @click="refresh">{{ pageCopy.refresh }}</NButton
+        ><NButton v-if="view && view.mode !== 'standalone'" type="primary" @click="addPersona"
+          ><template #icon><Plus :size="16" /></template>{{ pageCopy.add }}</NButton
         ></template
       ></PageHeader
     >
     <StandalonePersonaConfig v-if="view?.mode === 'standalone'" :initial="view as unknown as StandaloneLibraryView" :initial-persona-id="props.initialPersonaId" />
+    <div v-else-if="isEn && !view && loading" class="page-loading" aria-busy="true" :aria-label="s.common.loading">
+      <NSkeleton text :repeat="2" /><NSkeleton height="160px" :sharp="false" />
+    </div>
+    <NAlert v-else-if="isEn && !view && loadFailure" type="error" :title="pageCopy.loadFailed">
+      <p>{{ publicError(locale, loadFailure) }}</p>
+      <NButton size="small" @click="load()">{{ s.common.retry }}</NButton>
+    </NAlert>
     <PageState v-else :loading="loading && !view" :error="!view ? error : ''" @retry="load()">
       <template v-if="view">
         <div class="panel persona-summary">
           <div>
-            <strong>{{ draft.personas.length }} 套人设</strong
+            <strong>{{ fmt(pageCopy.count, { count: formatCount(draft.personas.length) }) }}</strong
             ><span
-              >{{ Object.keys(draft.accountBindings).length }} 个账号绑定 ·
-              {{ Object.keys(draft.groupBindings).length }} 个群绑定</span
+              >{{ fmt(pageCopy.accountCount, { count: formatCount(Object.keys(draft.accountBindings).length) }) }} ·
+              {{ fmt(pageCopy.groupCount, { count: formatCount(Object.keys(draft.groupBindings).length) }) }}</span
             >
           </div>
           <NTag :type="dirty ? 'warning' : 'success'" size="small" :bordered="false">{{
-            dirty ? '有待保存修改' : '已同步'
+            dirty ? pageCopy.pending : pageCopy.synced
           }}</NTag>
         </div>
-        <NTabs :value="tab" type="line" @update:value="switchTab"
-          ><NTab name="library">人设库</NTab><NTab name="bindings">账号与会话绑定</NTab
-          ><NTab name="default">默认人设与画像</NTab></NTabs
+        <NTabs :value="tab" type="line" size="small" @update:value="switchTab"
+          ><NTab name="library">{{ pageCopy.library }}</NTab><NTab name="bindings">{{ pageCopy.bindings }}</NTab
+          ><NTab name="default">{{ pageCopy.defaultTab }}</NTab></NTabs
         >
         <NAlert v-if="error" :type="conflict ? 'warning' : 'error'" :show-icon="false"
-          >{{ error }}
+          >{{ isEn ? conflict ? pageCopy.saveConflict : publicError(locale, loadFailure) : error }}
           <div v-if="conflict" class="conflict-actions">
-            <NButton size="small" @click="load(true)">刷新并保留草稿</NButton>
+            <NButton size="small" @click="load(true)">{{ pageCopy.refreshDraft }}</NButton>
           </div></NAlert
         >
         <div v-show="tab === 'library'" class="persona-workspace">
-          <aside class="persona-list panel" aria-label="人设列表">
+          <aside class="persona-list panel" :aria-label="pageCopy.list">
             <NInput
               v-model:value="search"
-              placeholder="搜索人设"
+              :placeholder="pageCopy.search"
               clearable
-              :input-props="{ 'aria-label': '搜索人设' }"
+              :input-props="{ 'aria-label': pageCopy.search }"
             /><button
               class="persona-option default-persona"
               type="button"
@@ -496,8 +619,8 @@ onBeforeUnmount(() => {
             >
               <span class="persona-avatar"><UserRound :size="18" /></span
               ><span
-                ><strong>{{ view.basePersona?.name || '全局默认人设' }}</strong
-                ><small>所有人设的字段回退来源</small></span
+                ><strong>{{ view.basePersona?.name || s.settings.globalDefaultPersona }}</strong
+                ><small>{{ pageCopy.defaultHint }}</small></span
               ></button
             ><button
               v-for="persona in filtered"
@@ -510,44 +633,44 @@ onBeforeUnmount(() => {
             >
               <span class="persona-avatar">{{ persona.name?.slice(0, 1) || '?' }}</span
               ><span
-                ><strong>{{ persona.name || '未命名人设' }}</strong
+                ><strong>{{ persona.name || pageCopy.untitled }}</strong
                 ><small
-                  >{{ bindingCount(persona.id) }} 个绑定{{
+                  >{{ fmt(pageCopy.bindingCount, { count: formatCount(bindingCount(persona.id)) }) }}{{
                     !equal(
                       persona,
                       baseline.personas.find((item) => item._clientId === persona._clientId)
                     )
-                      ? ' · 草稿'
+                      ? pageCopy.draft
                       : ''
                   }}</small
                 ></span
               >
             </button>
             <p v-if="!filtered.length" class="list-empty">
-              {{ draft.personas.length ? '没有匹配的人设' : '还没有额外人设' }}
+              {{ draft.personas.length ? pageCopy.noMatches : pageCopy.noPersonas }}
             </p>
           </aside>
           <section v-if="selected" class="panel persona-editor">
             <div class="panel-heading">
               <div>
-                <h2>{{ selected.name || '未命名人设' }}</h2>
-                <p>未自定义的字段会继承全局默认。自定义空值会覆盖默认内容。</p>
+                <h2>{{ selected.name || pageCopy.untitled }}</h2>
+                <p>{{ pageCopy.inheritHelp }}</p>
               </div>
               <NButton
                 quaternary
                 size="small"
                 type="error"
-                :aria-label="`删除人设${selected.name}`"
+                :aria-label="fmt(pageCopy.deleteA11y, { name: selected.name })"
                 @click="deletePersona(selected)"
-                ><template #icon><Trash2 :size="16" /></template>删除</NButton
+                ><template #icon><Trash2 :size="16" /></template>{{ s.common.delete }}</NButton
               >
             </div>
             <div class="form-field name-field">
-              <label :for="`persona-${selected._clientId}-name`">人设名字</label
+              <label :for="`persona-${selected._clientId}-name`">{{ pageCopy.name }}</label
               ><NInput
                 v-model:value="selected.name"
                 :input-props="{ id: `persona-${selected._clientId}-name` }"
-                placeholder="给这个角色起个名字"
+                :placeholder="pageCopy.nameHint"
               />
             </div>
             <div class="field-grid persona-fields">
@@ -563,7 +686,7 @@ onBeforeUnmount(() => {
                     text
                     size="tiny"
                     @click="inherit(selected, field.field)"
-                    >恢复继承</NButton
+                    >{{ pageCopy.inherit }}</NButton
                   >
                 </div>
                 <SchemaField
@@ -579,16 +702,16 @@ onBeforeUnmount(() => {
                 <div v-else class="inherited-field">
                   <label>{{ field.label }}</label>
                   <div>
-                    <span>继承全局默认</span
-                    ><NButton text size="small" @click="customize(selected, field)">自定义</NButton>
+                    <span>{{ pageCopy.inherited }}</span
+                    ><NButton text size="small" @click="customize(selected, field)">{{ pageCopy.customize }}</NButton>
                   </div>
                 </div>
               </div>
             </div>
             <NCollapse class="id-settings"
-              ><NCollapseItem title="人设标识" name="id"
+              ><NCollapseItem :title="pageCopy.id" name="id"
                 ><div class="form-field">
-                  <label :for="`persona-${selected._clientId}-id`">唯一标识</label
+                  <label :for="`persona-${selected._clientId}-id`">{{ pageCopy.uniqueId }}</label
                   ><NInput
                     :value="selected.id"
                     :input-props="{ id: `persona-${selected._clientId}-id` }"
@@ -598,7 +721,7 @@ onBeforeUnmount(() => {
                       }
                     "
                   /><span class="field-help"
-                    >修改标识会同步调整本页已有绑定。标识不可为空、重复或使用 default。</span
+                    >{{ pageCopy.idHelp }}</span
                   >
                 </div></NCollapseItem
               ></NCollapse
@@ -606,119 +729,119 @@ onBeforeUnmount(() => {
           </section>
           <section v-else class="panel persona-empty">
             <UserRound :size="30" />
-            <h2>创建一个有自己身份的人设</h2>
-            <p>只需要填写名字，其余字段可以继承全局默认。</p>
-            <NButton secondary @click="addPersona">新建人设</NButton>
+            <h2>{{ pageCopy.emptyTitle }}</h2>
+            <p>{{ pageCopy.emptyHint }}</p>
+            <NButton secondary @click="addPersona">{{ pageCopy.add }}</NButton>
           </section>
         </div>
         <div v-show="tab === 'bindings'" class="page-stack bindings-page">
           <div class="binding-priority panel">
-            <h2>绑定生效顺序</h2>
+            <h2>{{ pageCopy.priority }}</h2>
             <div>
-              <span>群绑定 / 私聊绑定</span><span class="priority-arrow">→</span
-              ><span>账号默认</span><span class="priority-arrow">→</span><span>全局默认</span>
+              <span>{{ pageCopy.conversation }}</span><span class="priority-arrow" aria-hidden="true">→</span
+              ><span>{{ pageCopy.accountDefault }}</span><span class="priority-arrow" aria-hidden="true">→</span><span>{{ pageCopy.globalDefault }}</span>
             </div>
             <p>
-              没有显式会话绑定时使用账号人设。选择“使用全局默认”会解除该级绑定，再按剩余优先级回退。
+              {{ pageCopy.priorityHint }}
             </p>
           </div>
-          <NAlert v-if="accountError" type="warning" :show-icon="false">{{ accountError }}</NAlert>
+          <NAlert v-if="accountError" type="warning" :show-icon="false">{{ pageCopy.accountsFailed }}</NAlert>
           <section class="panel binding-panel">
             <div class="panel-heading">
-              <h2>机器人账号</h2>
-              <span class="muted">账号的默认身份</span>
+              <h2>{{ pageCopy.accounts }}</h2>
+              <span class="muted">{{ pageCopy.accountHint }}</span>
             </div>
             <div v-for="account in accountRows" :key="account.qq" class="binding-row">
               <div>
                 <strong
-                  ><IdentityLabel kind="bot" :id="account.qq" :name="account.nickname" /></strong
+                  ><IdentityLabel kind="bot" :id="account.qq" :name="identityName('bot', account.qq, account.nickname)" /></strong
                 ><small
-                  >{{ account.container || '手动配置的账号'
+                  >{{ account.container || pageCopy.manualAccount
                   }}<span v-if="account.running !== undefined">
-                    · {{ account.running ? '运行中' : '已停止' }}</span
+                    · {{ account.running ? pageCopy.running : pageCopy.stopped }}</span
                   ></small
                 >
               </div>
               <NSelect
                 :value="draft.accountBindings[account.qq] || 'default'"
                 :options="options"
-                :aria-label="`账号${botLabel(account.qq, account.nickname)}绑定人设`"
+                :aria-label="fmt(pageCopy.accountBinding, { id: `${account.qq} · ${identityName('bot', account.qq, account.nickname)}` })"
                 @update:value="(value) => setBinding('accountBindings', account.qq, value)"
               /><NButton
                 quaternary
                 size="small"
                 :disabled="!draft.accountBindings[account.qq]"
                 @click="delete draft.accountBindings[account.qq]"
-                >解除绑定</NButton
+                >{{ pageCopy.unbind }}</NButton
               >
             </div>
-            <p v-if="!accountRows.length" class="muted">尚未发现账号，可在下面手动添加。</p>
+            <p v-if="!accountRows.length" class="muted">{{ pageCopy.noAccounts }}</p>
             <div class="add-binding">
               <div class="binding-input">
                 <NInput
                   v-model:value="accountId"
-                  placeholder="机器人 QQ 号"
-                  :input-props="{ 'aria-label': '新增绑定的机器人 QQ 号' }"
-                /><IdentityLabel v-if="accountId.trim()" kind="bot" :id="accountId.trim()" />
+                  :placeholder="pageCopy.newAccount"
+                  :input-props="{ 'aria-label': pageCopy.addAccount }"
+                /><IdentityLabel v-if="accountId.trim()" kind="bot" :id="accountId.trim()" :name="identityName('bot', accountId.trim())" />
               </div>
               <NSelect
                 v-model:value="accountPersona"
                 :options="options"
-                aria-label="新增账号绑定的人设"
-              /><NButton secondary @click="addBinding('accountBindings')">添加绑定</NButton>
+                :aria-label="pageCopy.newAccountPersona"
+              /><NButton secondary @click="addBinding('accountBindings')">{{ pageCopy.addBinding }}</NButton>
             </div>
           </section>
           <section class="panel binding-panel">
             <div class="panel-heading">
-              <h2>群聊绑定</h2>
-              <span class="muted">群内优先使用指定人设</span>
+              <h2>{{ pageCopy.groups }}</h2>
+              <span class="muted">{{ pageCopy.groupHint }}</span>
             </div>
             <div v-for="(value, id) in draft.groupBindings" :key="id" class="binding-row">
               <div>
-                <strong><IdentityLabel kind="group" :id="String(id)" /></strong><small>群聊</small>
+                <strong><IdentityLabel kind="group" :id="String(id)" :name="identityName('group', String(id))" /></strong><small>{{ pageCopy.group }}</small>
               </div>
               <NSelect
                 :value="value"
                 :options="options"
-                :aria-label="`群${groupLabel(String(id))}绑定人设`"
+                :aria-label="fmt(pageCopy.groupBinding, { id: `${id} · ${identityName('group', String(id))}` })"
                 @update:value="(next) => setBinding('groupBindings', String(id), next)"
               /><NButton quaternary size="small" @click="delete draft.groupBindings[id]"
-                >解除绑定</NButton
+                >{{ pageCopy.unbind }}</NButton
               >
             </div>
             <p v-if="!Object.keys(draft.groupBindings).length" class="muted">
-              还没有群绑定，群聊将使用账号默认人设。
+              {{ pageCopy.noGroups }}
             </p>
             <div class="add-binding">
               <div class="binding-input">
                 <NInput
                   v-model:value="groupId"
-                  placeholder="群号"
-                  :input-props="{ 'aria-label': '新增绑定的群号' }"
-                /><IdentityLabel v-if="groupId.trim()" kind="group" :id="groupId.trim()" />
+                  :placeholder="pageCopy.groupNumber"
+                  :input-props="{ 'aria-label': pageCopy.addGroup }"
+                /><IdentityLabel v-if="groupId.trim()" kind="group" :id="groupId.trim()" :name="identityName('group', groupId.trim())" />
               </div>
               <NSelect
                 v-model:value="groupPersona"
                 :options="options"
-                aria-label="新增群绑定的人设"
-              /><NButton secondary @click="addBinding('groupBindings')">添加绑定</NButton>
+                :aria-label="pageCopy.newGroupPersona"
+              /><NButton secondary @click="addBinding('groupBindings')">{{ pageCopy.addBinding }}</NButton>
             </div>
           </section>
           <section class="panel binding-panel">
             <div class="panel-heading">
-              <h2>私聊绑定</h2>
-              <span class="muted">适用于所有私聊</span>
+              <h2>{{ pageCopy.direct }}</h2>
+              <span class="muted">{{ pageCopy.directHint }}</span>
             </div>
             <div class="form-field private-binding">
-              <label>所有私聊的优先人设</label
+              <label>{{ pageCopy.directPreferred }}</label
               ><NSelect
                 :value="draft.privateBinding || 'default'"
                 :options="options"
-                aria-label="所有私聊的人设"
+                :aria-label="pageCopy.directPersona"
                 @update:value="(value) => (draft.privateBinding = value === 'default' ? '' : value)"
               />
               <p class="field-help">
-                显式私聊绑定优先于账号默认；未绑定时每个账号使用自己的默认人设。
+                {{ pageCopy.directFallback }}
               </p>
             </div>
           </section>
@@ -738,7 +861,7 @@ onBeforeUnmount(() => {
           :dirty="dirty"
           :saving="saving"
           :disabled="!dirty || validation.length > 0 || conflict || loading"
-          :saved="saved"
+          :saved="saved ? pageCopy.saved : undefined"
           @save="save"
           @discard="discard"
         />

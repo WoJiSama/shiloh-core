@@ -15,14 +15,15 @@
   --c-green: var(--sh-ok);
   --c-warning: var(--sh-warn);
   --c-danger: var(--sh-err);
-  --sp-1: 4px;
-  --sp-2: 8px;
-  --sp-3: 12px;
-  --sp-4: 16px;
-  --sp-5: 20px;
-  --sp-6: 24px;
-  --sp-7: 28px;
-  --sp-8: 32px;
+  --sh-space-unit: 4px;
+  --sp-1: var(--sh-space-unit);
+  --sp-2: calc(2 * var(--sh-space-unit));
+  --sp-3: calc(3 * var(--sh-space-unit));
+  --sp-4: calc(4 * var(--sh-space-unit));
+  --sp-5: calc(5 * var(--sh-space-unit));
+  --sp-6: calc(6 * var(--sh-space-unit));
+  --sp-7: calc(7 * var(--sh-space-unit));
+  --sp-8: calc(8 * var(--sh-space-unit));
   --radius-sm: var(--sh-radius-sm);
   --radius-md: var(--sh-radius-md);
   --radius-lg: var(--sh-radius-lg);
@@ -119,8 +120,17 @@ small {
 .page-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-6);
+  gap: var(--sp-4);
   min-width: 0;
+}
+.page-stack > *, .page-actions, .panel-heading > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.page-stack > .domain-tabs.n-tabs {
+  --n-tab-font-size: 13px;
+  --n-tab-text-color-active: var(--sh-brand);
+  --n-bar-color: var(--sh-brand);
 }
 .domain-tabs.n-tabs .n-tab-pane {
   min-width: 0;
@@ -130,16 +140,18 @@ small {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
   flex-wrap: wrap;
 }
 .page-heading {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
 }
 .page-heading p {
-  color: var(--c-muted);
-  margin-top: var(--sp-2);
+  color: var(--sh-text-3);
+  font-size: 12.5px;
+  margin-top: 3px;
   max-width: 68ch;
 }
 .page-actions,
@@ -150,11 +162,11 @@ small {
   flex-wrap: wrap;
 }
 .panel {
-  background: var(--c-panel);
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-lg);
+  background: var(--sh-card);
+  border: 1px solid var(--sh-border);
+  border-radius: var(--sh-radius);
   box-shadow: var(--sh-shadow);
-  padding: var(--sp-5);
+  padding: 14px var(--sp-4);
   min-width: 0;
 }
 .panel-heading {
@@ -1258,7 +1270,7 @@ a.workspace-list-row:hover strong {
     gap: var(--sp-4);
   }
   .panel {
-    padding: var(--sp-4);
+    padding: var(--sp-3);
     border-radius: var(--radius-md);
   }
   .page-header {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Play, Workflow, Monitor, ShieldCheck, Save, Undo2, Redo2, Scan, Wand2, Upload, Download, Plus, Minus, GitBranch, UserRoundCheck, CircleCheck, Copy, Check } from 'lucide-vue-next'
+import { Play, Monitor, ShieldCheck, Save, Undo2, Redo2, Scan, Wand2, Upload, Download, Plus, Minus, GitBranch, UserRoundCheck, CircleCheck, Copy, Check } from 'lucide-vue-next'
 import type { WorkflowDefinition, WorkflowGraph, WorkflowDecision, WorkflowBinding, WorkflowLane, WorkflowNode, WorkflowRun } from '../../../../../core/contracts/workflows.js'
 import { useUiPreferences } from '../../../shared-ui'
 import { api } from '../../../lib/api'
@@ -434,26 +434,28 @@ onBeforeUnmount(()=>{clearInterval(interval);window.removeEventListener('keydown
 
 <template>
   <section class="editor" data-testid="workflow-editor" :data-run-id="run?.id" :data-granted="granted" :aria-busy="busy" :class="{dark}">
-    <div class="editor-bar">
-      <span class="brand"><Workflow :size="18" /></span>
-      <select data-testid="workflow-template" :aria-label="t('内置模板','Templates')" :value="templateId" :disabled="busy" @change="selectTemplate">
-        <option disabled value="">{{ t('从模板新建','New from template') }}</option>
-        <option v-for="g in templates" :key="g.id" :value="g.id">{{ display(g) }}</option>
-      </select>
-      <select v-if="definitions.length" data-testid="workflow-saved" :disabled="busy" :aria-label="t('已存工作流','Saved workflows')" :value="definition?.graph.id??''" @change="perform(async()=>{const d=definitions.find(d=>d.graph.id===($event.target as HTMLSelectElement).value);if(d)await load(d.graph,d)})">
-        <option value="">{{ t('已存工作流','Saved workflows') }}</option>
-        <option v-for="d in definitions" :key="d.graph.id" :value="d.graph.id">{{ display(d.graph) }}</option>
-      </select>
-      <div class="switch">
-        <button :class="{active:!running}" data-testid="workflow-edit-mode" @click="changeMode(false)">{{ t('编排画布','Edit') }}</button>
-        <button :class="{active:running}" data-testid="workflow-live-mode" :disabled="!run" @click="changeMode(true)">{{ t('运行实况','Live run') }}</button>
+    <div class="wb-toolbar editor-bar">
+      <div class="domain-actions editor-workflows">
+        <select data-testid="workflow-template" :aria-label="t('内置模板','Templates')" :value="templateId" :disabled="busy" @change="selectTemplate">
+          <option disabled value="">{{ t('从模板新建','New from template') }}</option>
+          <option v-for="g in templates" :key="g.id" :value="g.id">{{ display(g) }}</option>
+        </select>
+        <select v-if="definitions.length" data-testid="workflow-saved" :disabled="busy" :aria-label="t('已存工作流','Saved workflows')" :value="definition?.graph.id??''" @change="perform(async()=>{const d=definitions.find(d=>d.graph.id===($event.target as HTMLSelectElement).value);if(d)await load(d.graph,d)})">
+          <option value="">{{ t('已存工作流','Saved workflows') }}</option>
+          <option v-for="d in definitions" :key="d.graph.id" :value="d.graph.id">{{ display(d.graph) }}</option>
+        </select>
+        <div class="switch" role="group" :aria-label="t('工作流视图', 'Workflow view')">
+          <button type="button" :class="{active:!running}" :aria-pressed="!running" data-testid="workflow-edit-mode" @click="changeMode(false)">{{ t('编排画布','Edit') }}</button>
+          <button type="button" :class="{active:running}" :aria-pressed="running" data-testid="workflow-live-mode" :disabled="!run" @click="changeMode(true)">{{ t('运行实况','Live run') }}</button>
+        </div>
       </div>
-      <span class="spacer"/>
-      <button data-testid="workflow-new-lanes" :disabled="busy" @click="perform(newLaneWorkflow)">{{ t('新建泳道工作流', 'New lane workflow') }}</button>
-      <button v-if="graph && graph.version!==2 && !running" data-testid="workflow-convert" :disabled="busy" @click="perform(convert)">{{ t('转换为泳道', 'Convert to lanes') }}</button>
-      <button data-testid="workflow-save" :disabled="busy||running" @click="perform(save)"><Save :size="14"/>{{ dirty?t('保存','Save'):t('已保存','Saved') }}</button>
-      <button v-if="graph?.version!==2" data-testid="workflow-grant" :class="{permitted:granted}" :disabled="busy||running" @click="perform(grant)"><ShieldCheck :size="14"/>{{ granted?t('撤销授权','Revoke'):t('预授权','Preapprove') }}</button>
-      <button class="primary" data-testid="workflow-run" :disabled="busy||running" @click="configureRun()"><Play :size="14"/>{{ t('运行','Run') }}</button>
+      <div class="domain-actions editor-commands">
+        <button type="button" data-testid="workflow-new-lanes" :disabled="busy" @click="perform(newLaneWorkflow)">{{ t('新建泳道工作流', 'New lane workflow') }}</button>
+        <button v-if="graph && graph.version!==2 && !running" type="button" data-testid="workflow-convert" :disabled="busy" @click="perform(convert)">{{ t('转换为泳道', 'Convert to lanes') }}</button>
+        <button type="button" data-testid="workflow-save" :disabled="busy||running" @click="perform(save)"><Save :size="14" aria-hidden="true"/>{{ dirty?t('保存','Save'):t('已保存','Saved') }}</button>
+        <button v-if="graph?.version!==2" type="button" data-testid="workflow-grant" :class="{permitted:granted}" :disabled="busy||running" @click="perform(grant)"><ShieldCheck :size="14" aria-hidden="true"/>{{ granted?t('撤销授权','Revoke'):t('预授权','Preapprove') }}</button>
+        <button class="primary" type="button" data-testid="workflow-run" :disabled="busy||running" @click="configureRun()"><Play :size="14" aria-hidden="true"/>{{ t('运行','Run') }}</button>
+      </div>
     </div>
     <p v-if="error" class="domain-error" role="alert">{{ error }} <button @click="perform(initialize)">{{ t('重新载入','Reload') }}</button></p>
     <div v-if="graph" class="surface">
@@ -547,9 +549,11 @@ onBeforeUnmount(()=>{clearInterval(interval);window.removeEventListener('keydown
 <style scoped>
 .editor { --wf-line:var(--sh-border);--wf-ink:var(--sh-text);--wf-muted:var(--sh-text-3);--wf-soft:var(--sh-subtle);--wf-bg:var(--sh-card);--wf-blue:var(--sh-brand);display:grid;gap:12px;color:var(--wf-ink);min-width:0 }
 .dark {--wf-line:var(--sh-border);--wf-ink:var(--sh-text);--wf-muted:var(--sh-text-3);--wf-soft:var(--sh-subtle);--wf-bg:var(--sh-card);--wf-blue:var(--sh-brand);color-scheme:dark}
-.editor-bar,.tools,footer,.switch,button {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
-.editor-bar {gap:10px}
-.brand {color:var(--wf-blue);display:inline-flex}
+.tools,footer,.switch,button {display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.editor-bar {padding:8px 10px;border:1px solid var(--wf-line);border-radius:var(--sh-radius-md);background:var(--wf-bg)}
+.editor-workflows,.editor-commands {min-width:0;gap:6px}
+.editor-bar select {min-width:0;max-width:min(220px,100%);text-overflow:ellipsis}
+.editor-bar :is(button,select):focus-visible {outline:2px solid var(--wf-blue);outline-offset:2px}
 button,select {border-radius:8px;min-height:32px;border:1px solid var(--wf-line);background:var(--wf-bg);padding:6px 10px;cursor:pointer;color:inherit;font:inherit;font-size:13px;font-weight:550}
 button:hover:not(:disabled),select:hover {border-color:var(--wf-blue);color:var(--wf-blue)}
 button:disabled {opacity:.45;cursor:default}
@@ -572,6 +576,7 @@ footer {border-top:1px solid var(--wf-line);color:var(--wf-muted);font-size:12px
 footer select {font-size:12px;min-height:26px;padding:3px 6px}
 .flow-name {width:clamp(100px,15vw,182px);min-width:0;background:var(--wf-bg);color:var(--wf-ink);border:1px solid var(--wf-line);border-radius:6px;padding:6px 8px;font:inherit;text-overflow:ellipsis}
 .flow-name:focus {outline:2px solid var(--wf-blue)}
+@media (max-width:480px){.editor-workflows{width:100%}.editor-bar select{flex:1 1 100%;max-width:100%}}
 @media (max-width:960px){.surface{grid-template-columns:1fr}.drawing :deep(.workflow-canvas){height:460px}}
  .workflow-run-dialog { width:min(490px,calc(100vw - 30px)); max-height:86dvh; overflow:auto; padding:0; color:var(--sh-text); background:var(--sh-card); border:1px solid var(--sh-border); border-radius:var(--sh-radius); }
  .workflow-run-dialog::backdrop { background:var(--sh-backdrop); }

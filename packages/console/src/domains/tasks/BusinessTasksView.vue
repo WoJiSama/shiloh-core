@@ -22,6 +22,9 @@ const statuses = {
   CLOSED: 'businessTasks.closed', FAILED: 'businessTasks.failed', CANCELLED: 'businessTasks.cancelled',
   QUEUED: 'businessTasks.queued', WAITING_APPROVAL: 'businessTasks.waitingApproval', SUCCEEDED: 'businessTasks.succeeded',
 } as const
+const statusTones: Partial<Record<BusinessTaskState, 'ok' | 'brand' | 'warn' | 'err'>> = {
+  RUNNING: 'brand', WAITING: 'warn', CLOSED: 'ok', FAILED: 'err',
+}
 const markers = { running: 'businessTasks.running', approval: 'businessTasks.waitingApproval', verification: 'businessTasks.verification' } as const
 type ActionLabel = 'common.approve' | 'common.reject' | 'businessTasks.retry' | 'businessTasks.fail' |
   'businessTasks.cancel' | 'businessTasks.start' | 'businessTasks.resume' | 'businessTasks.wait' | 'businessTasks.complete'
@@ -236,34 +239,41 @@ onScopeDispose(() => {
 
 <template>
   <div class="domain-stack" data-testid="business-tasks-view">
-    <div class="domain-actions">
+    <div v-if="canList || canSubmit" class="wb-toolbar business-toolbar">
       <button v-if="canList" type="button" class="domain-button" :disabled="busy || loading || detailLoading" @click="refresh">{{ t('businessTasks.refresh') }}</button>
       <BusinessTaskSubmission v-if="canSubmit" @created="created" />
     </div>
     <p v-if="receipt" class="domain-muted domain-wrap" role="status">{{ t('businessTasks.receipt', { id: receipt }) }}</p>
-    <div v-if="canList" class="business-layout">
-      <section class="sh-card domain-section business-list">
-        <h2>{{ t('businessTasks.tab') }}</h2>
-        <p v-if="listError" class="domain-error" role="alert">{{ publicError(locale, listError) }}</p>
-        <p v-if="loading" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-        <p v-else-if="!listError && !rows.length" class="domain-muted">{{ t('businessTasks.empty') }}</p>
-        <button v-for="row in rows" :key="row.taskId" type="button" class="domain-list-item"
-          :aria-pressed="selectedId === row.taskId" @click="openTask(row.taskId)">
-          <strong class="domain-wrap">{{ row.title }}</strong>
-          <span class="domain-muted">{{ t(statuses[row.status]) }}</span>
-        </button>
-        <button v-if="cursor" type="button" class="domain-button" :disabled="loading" @click="loadList(true)">{{ t('businessTasks.more') }}</button>
+    <div v-if="canList" class="wb-split-pane business-layout">
+      <section class="wb-split-sidebar business-list" :aria-label="t('businessTasks.tab')">
+        <header class="wb-split-sidebar-head"><h2 class="wb-section-title">{{ t('businessTasks.tab') }}</h2></header>
+        <div class="wb-split-sidebar-list business-rows">
+          <p v-if="listError" class="domain-error" role="alert">{{ publicError(locale, listError) }}</p>
+          <p v-if="loading" class="domain-muted" role="status">{{ t('common.loading') }}</p>
+          <p v-else-if="!listError && !rows.length" class="domain-muted">{{ t('businessTasks.empty') }}</p>
+          <ul v-if="rows.length" class="business-task-list">
+            <li v-for="row in rows" :key="row.taskId">
+              <button type="button" class="domain-list-item" :aria-pressed="selectedId === row.taskId" @click="openTask(row.taskId)">
+                <strong class="wb-cell-title domain-wrap">{{ row.title }}</strong>
+                <span class="domain-badge" :data-tone="statusTones[row.status]">{{ t(statuses[row.status]) }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+        <div v-if="cursor" class="business-list-footer">
+          <button type="button" class="domain-button" :disabled="loading" @click="loadList(true)">{{ t('businessTasks.more') }}</button>
+        </div>
       </section>
-      <div class="domain-stack business-detail">
+      <div class="wb-split-main-body business-detail">
         <p v-if="detailLoading" class="domain-muted" role="status">{{ t('common.loading') }}</p>
         <p v-if="detailError" class="domain-error" role="alert">{{ publicError(locale, detailError) }}</p>
         <p v-if="actionError" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
         <p v-if="!selectedId" class="domain-muted">{{ t('businessTasks.select') }}</p>
         <template v-if="task">
-          <section class="sh-card domain-section">
-            <header class="domain-header">
+          <section class="business-summary">
+            <header class="wb-toolbar business-detail-header">
               <h2 class="domain-wrap">{{ task.title }}</h2>
-              <span class="domain-badge">{{ t(statuses[task.status]) }}</span>
+              <span class="domain-badge" :data-tone="statusTones[task.status]">{{ t(statuses[task.status]) }}</span>
             </header>
             <RawContent v-if="task.description" :text="task.description" />
             <dl class="business-metadata">
@@ -279,12 +289,12 @@ onScopeDispose(() => {
             <p v-if="frozen" class="domain-muted" role="status">{{ t('businessTasks.runFrozen') }}</p>
             <details><summary>{{ t('businessTasks.subject') }}</summary><RawContent :text="JSON.stringify(task.subject_ref, null, 2)" /></details>
             <details v-if="task.attachments.length"><summary>{{ t('businessTasks.attachments') }}</summary><RawContent :text="JSON.stringify(task.attachments, null, 2)" /></details>
-            <div v-if="actions.length" class="domain-actions">
+            <div v-if="actions.length" class="domain-actions business-actions">
               <button v-for="action in actions" :key="action.label" class="domain-button" type="button" :disabled="busy || detailLoading"
                 :data-tone="action.danger ? 'err' : undefined" @click="applyAction(action)">{{ t(action.label) }}</button>
             </div>
           </section>
-          <section v-if="task.lanePointers?.lanes.length" class="sh-card domain-section">
+          <section v-if="task.lanePointers?.lanes.length" class="sh-card domain-section business-progress">
             <h2>{{ t('businessTasks.progress') }}</h2>
             <div v-for="lane in task.lanePointers.lanes" :key="lane.laneId ?? ''">
               <strong>{{ task.workflowGraph?.lanes?.find(item => item.id === lane.laneId)?.label ?? lane.laneId ?? t('businessTasks.defaultLane') }}</strong>
@@ -320,10 +330,30 @@ onScopeDispose(() => {
 </template>
 
 <style scoped>
-.business-layout { display: grid; grid-template-columns: minmax(210px, 1fr) minmax(0, 3fr); gap: 16px; }
-.business-list { align-content: start; }
-.business-detail { min-width: 0; }
-.business-metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
-.business-metadata dd { margin: 0; overflow-wrap: anywhere; }
-@media (max-width: 760px) { .business-layout { grid-template-columns: 1fr; } }
+.business-toolbar { justify-content: flex-end; }
+.business-layout { min-height: 420px; }
+.business-list { min-width: 0; }
+.business-rows { max-height: 68dvh; padding: 8px; }
+.business-rows > p { padding: 6px 8px; }
+.business-task-list { display: grid; gap: 4px; padding: 0; margin: 0; list-style-type: none; }
+.business-task-list .domain-list-item { gap: 6px; justify-items: start; }
+.business-list-footer { border-top: 1px solid var(--sh-border); padding: 8px 12px; }
+.business-list-footer > button { width: 100%; }
+.business-detail { gap: 14px; }
+.business-summary { display: grid; gap: 10px; min-width: 0; }
+.business-detail-header h2 { font-size: clamp(17px, 2vw, 21px); line-height: 1.3; }
+.business-metadata { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.business-metadata dt { color: var(--sh-text-3); font-size: 12px; }
+.business-metadata dd { margin: 0; }
+.business-metadata dd, .business-summary summary, .business-progress { overflow-wrap: anywhere; }
+.business-actions { padding-top: 4px; }
+@media (max-width: 768px) {
+  .business-layout { min-height: 0; }
+  .business-rows { max-height: 180px; }
+}
+@media (max-width: 480px) {
+  .business-detail { padding: 12px; }
+  .business-metadata { gap: 6px 10px; }
+  .business-metadata dt { max-width: 14ch; overflow-wrap: anywhere; }
+}
 </style>

@@ -8,8 +8,9 @@ import ShilohVibeSamplesPanel from '../components/ShilohVibeSamplesPanel.vue'
 import type { JarvisPersonaOption } from '../lib/preferencesApi'
 import { useShilohText } from '../lib/shilohI18n'
 import ConsoleFeaturePage from './ConsoleFeaturePage.vue'
+import './workbenchPages.css'
 
-const { s } = useShilohText()
+const { s, formatCount } = useShilohText()
 const route = useRoute()
 const router = useRouter()
 const tabs = ['bindings', 'catalog', 'vibe'] as const
@@ -34,29 +35,32 @@ function defaultName(id: string, personas: readonly JarvisPersonaOption[]) {
 </script>
 
 <template>
-  <div class="page-stack">
+  <div class="page-stack workbench-page">
     <PageHeader
       :title="s.pages.personasTitle"
       :description="s.pages.personasDesc"
     />
-    <NTabs :value="tab" class="domain-tabs" type="line" @update:value="selectTab">
+    <NTabs :value="tab" class="domain-tabs" type="line" size="small" :tab-style="{ padding: 0 }" @update:value="selectTab">
       <NTabPane name="bindings" :tab="s.pages.personaTabBindings" display-directive="show:lazy">
-        <section class="panel" :aria-label="s.pages.personaTabBindings">
+        <template #tab>
+          <button type="button" class="workbench-tab-label" :aria-current="tab === 'bindings' || undefined">{{ s.pages.personaTabBindings }}</button>
+        </template>
+        <section class="sh-card domain-section" :aria-label="s.pages.personaTabBindings">
           <JarvisSettingsPanel ref="editor" section="personas">
             <template #summary="{ bindings, personas, loaded }">
-              <dl class="persona-summary">
-                <div>
-                  <dt>{{ s.pages.personaGlobalDefault }}</dt>
-                  <dd>
+              <dl class="wb-kpi-grid persona-summary">
+                <div class="wb-kpi">
+                  <dt class="wb-kpi-label">{{ s.pages.personaGlobalDefault }}</dt>
+                  <dd class="wb-kpi-value persona-name">
                     {{
                       loaded ? defaultName(bindings?.defaultPersonaId ?? 'default', personas) : '—'
                     }}
                   </dd>
                 </div>
-                <div v-for="item in coverage" :key="item.field">
-                  <dt>{{ item.label }}</dt>
-                  <dd class="tabular">
-                    {{ loaded ? Object.keys(bindings?.[item.field] ?? {}).length : '—' }}
+                <div v-for="item in coverage" :key="item.field" class="wb-kpi">
+                  <dt class="wb-kpi-label">{{ item.label }}</dt>
+                  <dd class="wb-kpi-value">
+                    {{ loaded ? formatCount(Object.keys(bindings?.[item.field] ?? {}).length) : '—' }}
                   </dd>
                 </div>
               </dl>
@@ -65,9 +69,15 @@ function defaultName(id: string, personas: readonly JarvisPersonaOption[]) {
         </section>
       </NTabPane>
       <NTabPane name="catalog" :tab="s.pages.personaTabCatalog" display-directive="show:lazy">
+        <template #tab>
+          <button type="button" class="workbench-tab-label" :aria-current="tab === 'catalog' || undefined">{{ s.pages.personaTabCatalog }}</button>
+        </template>
         <ConsoleFeaturePage feature="persona" :embedded="true" />
       </NTabPane>
       <NTabPane name="vibe" :tab="s.pages.personaTabVibe" display-directive="show:lazy">
+        <template #tab>
+          <button type="button" class="workbench-tab-label" :aria-current="tab === 'vibe' || undefined">{{ s.pages.personaTabVibe }}</button>
+        </template>
         <ShilohVibeSamplesPanel />
       </NTabPane>
     </NTabs>
@@ -76,40 +86,15 @@ function defaultName(id: string, personas: readonly JarvisPersonaOption[]) {
 
 <style scoped>
 .persona-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
-  border: 1px solid var(--c-border);
-  border-radius: var(--radius-md);
-  background: var(--c-surface);
-}
-.persona-summary > div {
-  min-width: 0;
-  padding: var(--sp-3) var(--sp-4);
-  border-inline-start: 1px solid var(--c-border);
-}
-.persona-summary > div:first-child {
-  border-inline-start: 0;
-}
-.persona-summary dt {
-  color: var(--c-muted);
-  font-size: 12px;
 }
 .persona-summary dd {
-  margin: var(--sp-1) 0 0;
-  font-size: 18px;
-  font-weight: 650;
+  margin: 0;
+}
+.persona-summary :is(.wb-kpi-label, .persona-name) {
   overflow-wrap: anywhere;
 }
-@media (max-width: 768px) {
-  .persona-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .persona-summary > div:nth-child(odd) {
-    border-inline-start: 0;
-  }
-  .persona-summary > div:nth-child(n + 3) {
-    border-top: 1px solid var(--c-border);
-  }
+.persona-summary .wb-kpi {
+  background: var(--sh-subtle);
 }
 </style>

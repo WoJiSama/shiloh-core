@@ -35,6 +35,9 @@ const statuses = {
   claimed: 'status.queued', executing: 'status.running', completed: 'status.succeeded',
   failed: 'status.failed', unknown: 'tasks.commitmentUnknown', cancelled: 'status.cancelled',
 } as const satisfies Record<CommitmentStatus, MessageKey>
+const statusTones: Partial<Record<CommitmentStatus, 'ok' | 'brand' | 'warn' | 'err'>> = {
+  awaiting_approval: 'warn', executing: 'brand', completed: 'ok', failed: 'err', unknown: 'warn',
+}
 const actions = {
   cancel: 'tasks.commitmentCancel', retry: 'tasks.commitmentRetry', reconcile: 'tasks.commitmentReconcile',
 } as const satisfies Record<CommitmentAction, MessageKey>
@@ -154,59 +157,79 @@ async function reconcile() {
 
 <template>
   <article class="sh-card domain-section">
-    <header class="domain-row domain-split commitment-header">
-      <h2>{{ t('tasks.commitments') }}</h2>
+    <h2>{{ t('tasks.commitments') }}</h2>
+    <div class="wb-toolbar commitment-toolbar">
+      <div v-if="data?.commitments.length" class="commitment-filters">
+        <input
+          v-model="searchQuery"
+          type="search"
+          class="domain-input commitment-search"
+          :placeholder="t('tasks.commitmentSearch')"
+          :aria-label="t('tasks.commitmentSearch')"
+        />
+        <select
+          v-model="statusFilter"
+          class="domain-input commitment-status-select"
+          :aria-label="locale === 'en-US' ? 'Filter by status' : '按状态筛选'"
+        >
+          <option value="all">{{ t('tasks.commitmentFilterAll') }}</option>
+          <option value="pending">{{ t('tasks.commitmentFilterPending') }}</option>
+          <option value="unknown">{{ t('tasks.commitmentFilterUnknown') }}</option>
+          <option value="failed">{{ t('tasks.commitmentFilterFailed') }}</option>
+          <option value="completed">{{ t('tasks.commitmentFilterCompleted') }}</option>
+        </select>
+      </div>
       <button class="domain-button" type="button" :disabled="loading" @click="refresh">{{ t('common.refresh') }}</button>
-    </header>
+    </div>
     <p v-if="notice" class="commitment-notice" role="status">{{ notice }}</p>
     <p v-if="error || (actionError && !reconcileDialogOpen)" class="domain-error" role="alert">{{ publicError(locale, error ?? actionError) }}</p>
-    <div v-if="data?.commitments.length" class="commitment-filters">
-      <input
-        v-model="searchQuery"
-        type="search"
-        class="domain-input commitment-search"
-        :placeholder="t('tasks.commitmentSearch')"
-        :aria-label="t('tasks.commitmentSearch')"
-      />
-      <select
-        v-model="statusFilter"
-        class="domain-input commitment-status-select"
-        :aria-label="t('tasks.commitmentOutcome')"
-      >
-        <option value="all">{{ t('tasks.commitmentFilterAll') }}</option>
-        <option value="pending">{{ t('tasks.commitmentFilterPending') }}</option>
-        <option value="unknown">{{ t('tasks.commitmentFilterUnknown') }}</option>
-        <option value="failed">{{ t('tasks.commitmentFilterFailed') }}</option>
-        <option value="completed">{{ t('tasks.commitmentFilterCompleted') }}</option>
-      </select>
-    </div>
     <p v-if="loading && !data" role="status">{{ t('common.loading') }}</p>
     <p v-else-if="!data?.commitments.length" class="domain-empty">{{ t('tasks.commitmentEmpty') }}</p>
     <p v-else-if="!filteredCommitments.length" class="domain-empty">{{ t('tasks.commitmentNoMatches') }}</p>
-    <div v-for="item in paginatedCommitments" :key="item.id" class="domain-row domain-split commitment-row">
-      <div class="commitment-info">
-        <strong class="domain-wrap">{{ item.title }}</strong>
-        <p class="domain-muted">{{ t(statuses[item.status]) }} · {{ formatDate(locale, item.occurrenceAt) }}</p>
-        <p v-if="item.scheduleAt !== item.occurrenceAt && item.status === 'pending'" class="domain-muted">
-          {{ t('tasks.commitmentNextAttempt') }} · {{ formatDate(locale, item.scheduleAt) }}
-        </p>
-        <p v-if="item.recurring && item.status === 'failed'" class="domain-muted">{{ t('tasks.commitmentPaused') }}</p>
-      </div>
-      <div v-if="item.allowedActions.length" class="domain-actions">
-        <button
-          v-for="action in item.allowedActions"
-          :key="action"
-          class="domain-button"
-          :data-tone="action === 'cancel' ? 'err' : undefined"
-          type="button"
-          :disabled="busy"
-          @click="select(item, action)"
-        >
-          {{ t(actions[action]) }}
-        </button>
-      </div>
+    <div v-else class="wb-table-wrap">
+      <table class="wb-table commitment-table" :aria-label="t('tasks.commitments')">
+        <thead>
+          <tr>
+            <th scope="col">{{ t('businessTasks.title') }}</th>
+            <th scope="col">{{ locale === 'en-US' ? 'Status' : '状态' }}</th>
+            <th scope="col">{{ locale === 'en-US' ? 'Scheduled for' : '计划时间' }}</th>
+            <th scope="col" class="col-actions">{{ locale === 'en-US' ? 'Actions' : '操作' }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in paginatedCommitments" :key="item.id" class="commitment-row">
+            <th scope="row" class="commitment-title"><strong class="wb-cell-title domain-wrap">{{ item.title }}</strong></th>
+            <td class="commitment-status">
+              <span class="domain-badge" :data-tone="statusTones[item.status]">{{ t(statuses[item.status]) }}</span>
+              <span v-if="item.recurring && item.status === 'failed'" class="wb-cell-sub">{{ t('tasks.commitmentPaused') }}</span>
+            </td>
+            <td class="commitment-schedule">
+              <time>{{ formatDate(locale, item.occurrenceAt) }}</time>
+              <span v-if="item.scheduleAt !== item.occurrenceAt && item.status === 'pending'" class="wb-cell-sub">
+                {{ t('tasks.commitmentNextAttempt') }} · {{ formatDate(locale, item.scheduleAt) }}
+              </span>
+            </td>
+            <td class="commitment-actions" :class="{ 'has-actions': item.allowedActions.length }">
+              <div v-if="item.allowedActions.length" class="domain-actions">
+                <button
+                  v-for="action in item.allowedActions"
+                  :key="action"
+                  class="domain-button"
+                  :data-tone="action === 'cancel' ? 'err' : undefined"
+                  type="button"
+                  :disabled="busy"
+                  @click="select(item, action)"
+                >
+                  {{ t(actions[action]) }}
+                </button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-    <nav v-if="filteredCommitments.length > pageSize" class="domain-row domain-split commitment-pagination" aria-label="Pagination">
+    <nav v-if="filteredCommitments.length > pageSize" class="wb-toolbar commitment-pagination"
+      :aria-label="locale === 'en-US' ? 'Commitment pages' : '承诺分页'">
       <span class="domain-muted domain-numeric">{{ t('tasks.commitmentPageInfo', { page, total: totalPages, count: filteredCommitments.length }) }}</span>
       <div class="domain-actions">
         <button class="domain-button" type="button" :disabled="page <= 1" @click="page -= 1">{{ t('tasks.commitmentPrev') }}</button>
@@ -247,22 +270,23 @@ async function reconcile() {
 </template>
 
 <style scoped>
-.commitment-header { flex-wrap: wrap; gap: 10px; }
+.commitment-toolbar > button { margin-inline-start: auto; }
 .commitment-filters {
   display: flex;
+  flex: 1 1 340px;
+  min-width: 0;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
 }
-.commitment-search { flex: 1 1 220px; }
-.commitment-status-select { flex: 0 1 180px; }
-.commitment-row {
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  padding: 10px 0;
-  border-top: 1px solid var(--sh-border);
-}
-.commitment-info { min-width: 0; flex: 1 1 220px; display: grid; gap: 2px; }
+.commitment-search { flex: 1 1 180px; max-width: 24rem; }
+.commitment-status-select { flex: 0 1 140px; width: auto; max-width: 100%; }
+.commitment-table { table-layout: fixed; }
+.commitment-table thead th:nth-child(2) { width: 18%; }
+.commitment-table thead th:nth-child(3) { width: 25%; }
+.commitment-table thead th:nth-child(4) { width: 25%; }
+.commitment-schedule { font-variant-numeric: tabular-nums; }
+.commitment-actions > .domain-actions { justify-content: flex-end; }
 .commitment-notice {
   padding: 10px 12px;
   border-radius: var(--sh-radius-control);
@@ -270,5 +294,22 @@ async function reconcile() {
   background: var(--sh-ok-soft);
   font-size: 13px;
 }
-.commitment-pagination { flex-wrap: wrap; gap: 10px; padding-top: 6px; border-top: 1px solid var(--sh-border); }
+.commitment-pagination { padding-top: 2px; }
+@media (max-width: 640px) {
+  .commitment-table thead { clip-path: inset(50%); position: absolute; width: 1px; height: 1px; overflow: hidden; }
+  .commitment-table tbody, .commitment-row > * { display: block; }
+  .commitment-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--sh-border);
+  }
+  .commitment-row:last-child { border-bottom: 0; }
+  .commitment-table .commitment-row > * { border: 0; padding: 0; }
+  .commitment-schedule, .commitment-actions { grid-column: 1 / -1; }
+  .commitment-actions:not(.has-actions) { display: none; }
+  .commitment-actions > .domain-actions { justify-content: flex-start; margin-top: 3px; }
+  .commitment-status .wb-cell-sub { max-width: 10ch; }
+}
 </style>

@@ -10,8 +10,22 @@ import { copyText } from '../lib/copyText'
 import { fetchJarvisDevices, revokeJarvisDevice, type JarvisDeviceSummary } from '../lib/jarvisApi'
 import { fetchJarvisPersonas, fetchJarvisSettings } from '../lib/preferencesApi'
 import { errorText, useOpsResource } from '../lib/operations'
+import { useShilohText } from '../lib/shilohI18n'
 import { capability, workspace } from '../lib/workspace'
+import { publicError } from '../domains/resource'
+import './workbenchPages.css'
 
+const { isEn, locale } = useShilohText()
+const labels = computed(() => isEn.value ? {
+  legacyTitle: 'Device management', legacyDescription: 'Manage paired devices, updates, and tasks across devices.',
+  title: 'Devices & transfers', description: 'Invite devices and share files or clipboard text with authorized devices.',
+  alreadyRevoked: 'The device is disconnected or its access has already been revoked.', revoked: 'Device access revoked',
+  copied: 'Pairing code copied', copyFailed: 'Select and copy the pairing code manually.',
+} : {
+  legacyTitle: '设备管理', legacyDescription: '管理配对设备、升级与跨设备任务。',
+  title: '设备接入与传输', description: '邀请设备接入，与已授权的设备共享文件和剪贴板文本。',
+  alreadyRevoked: '设备已断开或已吊销', revoked: '已吊销设备', copied: '已复制配对码', copyFailed: '无法复制配对码，可选中后手动复制。',
+})
 const canUsePersonalDevices = computed(() => authState.value?.identity?.capabilities.includes('personal.devices') ?? true)
 const showLegacyPanel = computed(
   () =>
@@ -57,16 +71,19 @@ async function revoke(device: JarvisDeviceSummary) {
   revoking.add(device.deviceId)
   try {
     const { revoked } = await revokeJarvisDevice(device.deviceId)
-    if (!revoked) throw new Error('设备已断开或已吊销')
+    if (!revoked) {
+      message.error(labels.value.alreadyRevoked)
+      return
+    }
     const remaining =
       devices.data.value?.filter(
         (item) => item.deviceId !== device.deviceId || item.connectedAt !== device.connectedAt
       ) ?? null
     devices.reset()
     devices.data.value = remaining
-    message.success('已吊销设备')
+    message.success(labels.value.revoked)
   } catch (cause) {
-    message.error(errorText(cause))
+    message.error(isEn.value ? publicError(locale.value, cause) : errorText(cause))
   } finally {
     revoking.delete(device.deviceId)
     void devices.refresh()
@@ -75,20 +92,16 @@ async function revoke(device: JarvisDeviceSummary) {
 
 async function copyPairingCode(code: string) {
   const ok = await copyText(code)
-  if (ok) message.success('已复制配对码')
-  else message.error('无法复制配对码，可选中后手动复制。')
+  if (ok) message.success(labels.value.copied)
+  else message.error(labels.value.copyFailed)
 }
 </script>
 
 <template>
-  <div class="page-stack">
+  <div class="page-stack workbench-page">
     <PageHeader
-      :title="showLegacyPanel ? '设备管理' : '设备接入与传输'"
-      :description="
-        showLegacyPanel
-          ? '管理配对设备、OTA 升级与跨设备任务。'
-          : '发放一次性设备邀请、管理节点接入与跨设备文件 / 剪贴板互传。'
-      "
+      :title="showLegacyPanel ? labels.legacyTitle : labels.title"
+      :description="showLegacyPanel ? labels.legacyDescription : labels.description"
     />
     <HubEnrollmentPanel @changed="devices.refresh" />
     <TransferPanel v-if="canUsePersonalDevices" />

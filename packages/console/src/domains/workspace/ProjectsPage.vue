@@ -21,6 +21,24 @@ const { data, error, loading, refresh } = useDomainResource<Inventory>(projectPa
 const selected = ref('')
 const workspace = computed(() => data.value?.workspaces.find(item => item.projectId === selected.value) ?? data.value?.workspaces[0])
 const workspaceSlots = computed(() => data.value?.slots.filter(slot => slot.projectId === workspace.value?.projectId) ?? [])
+type ProjectTab = 'worktrees' | 'repositories' | 'knowledge'
+const selectedTab = ref<ProjectTab>('worktrees')
+const activeTab = computed(() => workspace.value ? selectedTab.value : 'repositories')
+const tabs = computed(() => [
+  { key: 'worktrees', label: say('运行工作树', 'Run worktrees'), count: workspaceSlots.value.length },
+  { key: 'repositories', label: say('代码仓库', 'Repositories'), count: data.value?.repositories.length ?? 0 },
+  { key: 'knowledge', label: say('项目知识与提案', 'Knowledge and proposals'), count: review.value?.proposals.length },
+] as const)
+function changeTab(event: KeyboardEvent) {
+  const direction = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
+  if (!direction || !workspace.value) return
+  event.preventDefault()
+  const current = tabs.value.findIndex(tab => tab.key === activeTab.value)
+  const index = (current + direction + tabs.value.length) % tabs.value.length
+  selectedTab.value = tabs.value[index]!.key
+  const nav = event.currentTarget as HTMLElement
+  nav.querySelectorAll<HTMLButtonElement>('[role=tab]')[index]?.focus()
+}
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
 const dialog = ref<HTMLDialogElement>()
@@ -59,7 +77,10 @@ async function refreshReview(projectId = workspace.value?.projectId) {
     if (current === reviewGeneration) reviewLoading.value = false
   }
 }
+const initialized = ref(false)
 watch(() => workspace.value?.projectId, (projectId) => {
+  selectedTab.value = 'worktrees'
+  initialized.value = false
   review.value = undefined
   resultNotice.value = ''
   void refreshReview(projectId)
@@ -110,7 +131,6 @@ async function expireSlots() {
       : say('没有符合清理条件的工作树。','No worktrees were eligible for expiration.')
   })
 }
-const initialized = ref(false)
 const lines = (text:string) => text.split(/\r?\n/u).map(line=>line.trim()).filter(Boolean).slice(0,12)
 function initialize(slotId:string) {
   form.kind = 'initialize'
@@ -306,88 +326,107 @@ const dialogSubmitText = computed(() => {
     <p v-if="error || actionError && !dialogOpen" class="domain-error" role="alert">{{ publicError(locale, error ?? actionError) }}</p>
     <p v-if="resultNotice" role="status" class="domain-muted">{{ resultNotice }}</p>
     <p v-if="loading && !data" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-    <div class="domain-columns">
-      <aside class="sh-card domain-section">
-        <h2>{{ say('项目组', 'Project workspaces') }}</h2>
+    <div class="domain-columns project-layout">
+      <aside class="project-directory">
+        <h2 class="wb-section-title">{{ say('项目组', 'Project workspaces') }} <span class="wb-tab-count">{{ data?.workspaces.length ?? 0 }}</span></h2>
         <p v-if="data && !data.workspaces.length" class="domain-empty">{{ t('common.empty') }}</p>
         <button v-for="item in data?.workspaces" :key="item.projectId" type="button" class="domain-list-item project-list-item"
-          :aria-pressed="workspace?.projectId === item.projectId" @click="selected = item.projectId">
+          :aria-pressed="workspace?.projectId === item.projectId" :disabled="busy" @click="selected = item.projectId">
           <span class="domain-row domain-wrap"><FolderGit2 :size="16" />{{ item.projectId }}</span><span class="domain-badge">{{ item.repositoryIds.length }}</span>
         </button>
       </aside>
-      <div class="domain-stack">
-        <article v-if="workspace" class="sh-card domain-section" data-testid="project-details">
-          <header class="domain-header">
-            <div><h2>{{ workspace.projectId }}</h2><p class="domain-wrap">{{ workspace.repositoryIds.join(' · ') }}</p>
-              <p v-if="workspace.assetRepositoryId" class="domain-wrap">{{ say('上下文仓库', 'Context repository') }} · {{ workspace.assetRepositoryId }}</p>
-            </div>
-            <RouterLink class="domain-button" :to="{path:'/workspace',query:{projectId:workspace.projectId}}">{{ t('nav.workspace') }}</RouterLink>
-          </header>
-          <p v-if="initialized" role="status">{{ say('已装配工作空间上下文。','Workspace context initialized.') }}</p>
-          <div class="domain-row domain-split domain-actions">
-            <h3>{{ say('运行工作树', 'Run worktrees') }}</h3>
-            <button v-if="canManageWorkspace && data?.slots.some(slot => slot.status==='idle' && !slot.childId)" class="domain-button" type="button" :disabled="busy" @click="expireSlots">
-              {{ say('清理过期的干净工作树','Expire clean worktrees') }}
-            </button>
+      <div class="domain-stack project-main">
+        <header v-if="workspace" class="wb-status-bar" data-testid="project-details">
+          <div class="wb-status-bar-main">
+            <FolderGit2 :size="16" aria-hidden="true" /><strong class="domain-wrap">{{ workspace.projectId }}</strong>
+            <span class="domain-wrap">{{ workspace.repositoryIds.join(' · ') }}</span>
+            <span v-if="workspace.assetRepositoryId" class="domain-muted domain-wrap">{{ say('上下文仓库', 'Context repository') }} · {{ workspace.assetRepositoryId }}</span>
           </div>
-          <p v-if="!workspaceSlots.length" class="domain-muted">{{ say('此项目暂无运行工作树。', 'This project has no run worktrees yet.') }}</p>
-          <details v-for="slot in workspaceSlots" :key="slot.slotId" class="domain-details">
-            <summary>{{ slot.childId ?? slot.runId }} <span class="domain-badge" :data-tone="recoverable(slot.status) ? 'warn' : undefined">{{ slotStatus(slot.status) }}</span></summary>
-            <div class="domain-stack slot-detail">
-              <RouterLink class="domain-button" :to="{path:'/tasks',query:{view:'workflows',runId:slot.runId}}">{{ say('查看运行', 'View run') }}</RouterLink>
-              <p v-if="recoverable(slot.status)" class="domain-muted">{{ t('workspace.recoveryHint') }}</p>
-              <p v-if="slot.archivedInPlace" class="domain-muted">{{ t('workspace.recoveryArchived') }}<template v-if="canSeeLocalPaths && slot.root"> · <code class="domain-wrap">{{ slot.root }}</code></template></p>
-              <div v-for="repository in slot.repositories" :key="repository.repositoryId" class="domain-wrap">{{ repository.repositoryId }} · {{ repository.branch }}<template v-if="canSeeLocalPaths && repository.root"> · {{ repository.root }}</template></div>
-              <button v-if="canManageWorkspace && recoverable(slot.status)" class="domain-button" type="button" :disabled="busy" @click="inspectRecovery(slot.slotId)">{{ t('workspace.recoveryInspect') }}</button>
-              <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status) && !slot.initialized" class="domain-button" type="button" :disabled="busy" @click="initialize(slot.slotId)">{{ say('装配上下文', 'Initialize context') }}</button>
-              <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status)" class="domain-button" type="button" :disabled="busy" @click="preview(slot.slotId)">{{ say('预览清理', 'Preview cleanup') }}</button>
+          <RouterLink class="domain-button" :to="{path:'/workspace',query:{projectId:workspace.projectId}}">{{ t('nav.workspace') }}</RouterLink>
+        </header>
+        <p v-else-if="data" class="wb-status-bar">{{ say('先登记并绑定仓库，再创建项目组。', 'Register and bind a repository, then create a workspace.') }}</p>
+        <nav class="wb-tabs" role="tablist" :aria-label="t('workbench.projects')" @keydown="changeTab">
+          <button v-for="tab in tabs" :key="tab.key" :id="'project-tab-' + tab.key" type="button"
+            class="wb-tab" role="tab" :aria-selected="activeTab === tab.key" aria-controls="project-content"
+            :tabindex="activeTab === tab.key ? 0 : -1" :disabled="!workspace && tab.key !== 'repositories'"
+            @click="selectedTab = tab.key">
+            {{ tab.label }}<span v-if="tab.count !== undefined" class="wb-tab-count">{{ tab.count }}</span>
+          </button>
+        </nav>
+        <div id="project-content" role="tabpanel" :aria-labelledby="'project-tab-' + activeTab">
+          <article v-if="workspace && activeTab === 'worktrees'" class="domain-stack">
+            <p v-if="initialized" role="status">{{ say('已装配工作空间上下文。','Workspace context initialized.') }}</p>
+            <div class="wb-toolbar">
+              <h3 class="wb-section-title">{{ say('当前项目', 'Current project') }}</h3>
+              <button v-if="canManageWorkspace && data?.slots.some(slot => slot.status==='idle' && !slot.childId)" class="domain-button" type="button" :disabled="busy" @click="expireSlots">
+                {{ say('清理所有项目的过期干净工作树','Expire clean worktrees across all projects') }}
+              </button>
             </div>
-          </details>
-        </article>
-        <article v-if="workspace" class="sh-card domain-section" data-testid="project-proposals">
-          <header class="domain-header">
-            <h2>{{ say('项目知识与提案','Project knowledge and proposals') }}</h2>
-            <div class="domain-actions">
-              <button type="button" class="domain-button" :disabled="busy" v-if="canManageWorkspace" @click="openProposal('facts')">{{ say('提出项目事实','Propose project facts') }}</button>
-              <button type="button" class="domain-button" :disabled="busy" v-if="canManageWorkspace" @click="openProposal('lesson')">{{ say('提出仓库经验','Propose repository lesson') }}</button>
+            <p v-if="!workspaceSlots.length" class="domain-empty">{{ say('此项目暂无运行工作树。', 'This project has no run worktrees yet.') }}</p>
+            <div v-else class="project-grid">
+              <details v-for="slot in workspaceSlots" :key="slot.slotId" class="domain-details">
+                <summary class="domain-wrap">{{ slot.childId ?? slot.runId }} <span class="domain-badge" :data-tone="recoverable(slot.status) ? 'warn' : undefined">{{ slotStatus(slot.status) }}</span></summary>
+                <div class="domain-stack slot-detail">
+                  <RouterLink class="domain-button" :to="{path:'/tasks',query:{view:'workflows',runId:slot.runId}}">{{ say('查看运行', 'View run') }}</RouterLink>
+                  <p v-if="recoverable(slot.status)" class="domain-muted">{{ t('workspace.recoveryHint') }}</p>
+                  <p v-if="slot.archivedInPlace" class="domain-muted">{{ t('workspace.recoveryArchived') }}<template v-if="canSeeLocalPaths && slot.root"> · <code class="domain-wrap">{{ slot.root }}</code></template></p>
+                  <div v-for="repository in slot.repositories" :key="repository.repositoryId" class="domain-wrap">{{ repository.repositoryId }} · {{ repository.branch }}<template v-if="canSeeLocalPaths && repository.root"> · {{ repository.root }}</template></div>
+                  <button v-if="canManageWorkspace && recoverable(slot.status)" class="domain-button" type="button" :disabled="busy" @click="inspectRecovery(slot.slotId)">{{ t('workspace.recoveryInspect') }}</button>
+                  <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status) && !slot.initialized" class="domain-button" type="button" :disabled="busy" @click="initialize(slot.slotId)">{{ say('装配上下文', 'Initialize context') }}</button>
+                  <button v-if="canManageWorkspace && ['idle','dirty'].includes(slot.status)" class="domain-button" type="button" :disabled="busy" @click="preview(slot.slotId)">{{ say('预览清理', 'Preview cleanup') }}</button>
+                </div>
+              </details>
             </div>
-          </header>
-          <details v-if="review?.facts" class="domain-details">
-            <summary>{{ say('已批准的项目事实','Approved project facts') }} · {{ review.factsRevision }}</summary>
-            <RawContent :text="review.facts.architecture" />
-          </details>
-          <p v-if="reviewError" class="domain-error" role="alert">{{ publicError(locale,reviewError) }}</p>
-          <p v-else-if="reviewLoading" class="domain-muted" role="status">{{ t('common.loading') }}</p>
-          <p v-else-if="!review?.proposals.length" class="domain-muted">{{ say('没有待审核提案。','No proposals await review.') }}</p>
-          <div v-for="item in review?.proposals" :key="item.proposalId" class="domain-details domain-stack">
-            <h3>{{ item.kind === 'facts' ? say('项目事实','Project facts') : say('仓库经验','Repository lesson') }}</h3>
-            <RawContent v-if="item.kind==='facts'" :text="item.architecture" />
-            <template v-else>
-              <p class="domain-muted domain-wrap">{{ item.criteria.repositoryId }} · {{ item.criteria.path }} · {{ item.criteria.keywords.join(', ') }}</p>
-              <RawContent :text="item.summary" />
-            </template>
-            <div class="domain-actions">
-              <button class="domain-button" data-tone="brand" type="button" :disabled="busy" v-if="canManageWorkspace" @click="decideProposal(item,'approve')">{{ t('common.approve') }}</button>
-              <button class="domain-button" type="button" :disabled="busy" v-if="canManageWorkspace" @click="decideProposal(item,'reject')">{{ t('common.reject') }}</button>
+          </article>
+          <article v-else-if="workspace && activeTab === 'knowledge'" class="domain-stack" data-testid="project-proposals">
+            <header class="wb-toolbar">
+              <h2 class="wb-section-title">{{ say('项目知识与提案','Project knowledge and proposals') }}</h2>
+              <div class="domain-actions">
+                <button type="button" class="domain-button" :disabled="busy" v-if="canManageWorkspace" @click="openProposal('facts')">{{ say('提出项目事实','Propose project facts') }}</button>
+                <button type="button" class="domain-button" :disabled="busy" v-if="canManageWorkspace" @click="openProposal('lesson')">{{ say('提出仓库经验','Propose repository lesson') }}</button>
+              </div>
+            </header>
+            <details v-if="review?.facts" class="domain-details">
+              <summary>{{ say('已批准的项目事实','Approved project facts') }} · {{ review.factsRevision }}</summary>
+              <RawContent :text="review.facts.architecture" />
+            </details>
+            <p v-if="reviewError" class="domain-error" role="alert">{{ publicError(locale,reviewError) }}</p>
+            <p v-else-if="reviewLoading" class="domain-muted" role="status">{{ t('common.loading') }}</p>
+            <p v-else-if="!review?.proposals.length" class="domain-muted">{{ say('没有待审核提案。','No proposals await review.') }}</p>
+            <div v-for="item in review?.proposals" :key="item.proposalId" class="domain-details domain-stack">
+              <h3>{{ item.kind === 'facts' ? say('项目事实','Project facts') : say('仓库经验','Repository lesson') }}</h3>
+              <RawContent v-if="item.kind==='facts'" :text="item.architecture" />
+              <template v-else>
+                <p class="domain-muted domain-wrap">{{ item.criteria.repositoryId }} · {{ item.criteria.path }} · {{ item.criteria.keywords.join(', ') }}</p>
+                <RawContent :text="item.summary" />
+              </template>
+              <div class="domain-actions">
+                <button class="domain-button" data-tone="brand" type="button" :disabled="busy" v-if="canManageWorkspace" @click="decideProposal(item,'approve')">{{ t('common.approve') }}</button>
+                <button class="domain-button" type="button" :disabled="busy" v-if="canManageWorkspace" @click="decideProposal(item,'reject')">{{ t('common.reject') }}</button>
+              </div>
             </div>
-          </div>
-        </article>
-        <article class="sh-card domain-section">
-          <header class="domain-header">
-            <h2>{{ say('代码仓库', 'Repositories') }}</h2>
-            <button class="domain-button" type="button" v-if="canManageWorkspace" data-testid="project-register-repository" :disabled="!data" @click="open('repository')"><Plus :size="14" />{{ say('登记仓库', 'Register repository') }}</button>
-          </header>
-          <p v-if="data && !data.repositories.length" class="domain-empty">{{ t('common.empty') }}</p>
-          <div v-for="repository in data?.repositories" :key="repository.repositoryId" :data-repository-id="repository.repositoryId" class="repository-row">
-            <div class="domain-stack">
-              <strong class="domain-row domain-wrap"><GitBranch :size="14" />{{ repository.repositoryId }}</strong>
-              <span class="domain-muted domain-wrap">{{ repository.remote }} · {{ repository.baseline??repository.basis }}</span>
-              <span v-if="canSeeLocalPaths && repository.location" class="domain-row domain-wrap"><CircleCheck :size="14" />{{ repository.location }}</span>
+          </article>
+          <article v-else class="domain-stack">
+            <header class="wb-toolbar">
+              <h2 class="wb-section-title">{{ say('全部可用仓库', 'All available repositories') }}</h2>
+              <button class="domain-button" type="button" v-if="canManageWorkspace" data-testid="project-register-repository" :disabled="!data" @click="open('repository')"><Plus :size="14" />{{ say('登记仓库', 'Register repository') }}</button>
+            </header>
+            <p v-if="data && !data.repositories.length" class="domain-empty">{{ t('common.empty') }}</p>
+            <div v-else class="project-grid">
+              <div v-for="repository in data?.repositories" :key="repository.repositoryId" :data-repository-id="repository.repositoryId" class="repository-row">
+                <div class="domain-stack">
+                  <strong class="domain-row domain-wrap"><GitBranch :size="14" />{{ repository.repositoryId }}
+                    <span v-if="workspace?.repositoryIds.includes(repository.repositoryId)" class="domain-badge" data-tone="brand">{{ say('当前项目', 'In this project') }}</span>
+                  </strong>
+                  <span class="domain-muted domain-wrap">{{ repository.remote }} · {{ repository.baseline??repository.basis }}</span>
+                  <span v-if="canSeeLocalPaths && repository.location" class="domain-row domain-wrap"><CircleCheck :size="14" />{{ repository.location }}</span>
+                </div>
+                <button v-if="canScan" class="domain-button" type="button" data-testid="project-bind" @click="open('binding', repository.repositoryId, canSeeLocalPaths ? repository.location : undefined)">{{ say('绑定本地仓库', 'Bind local checkout') }}</button>
+                <button v-else-if="canManageWorkspace && repository.status === 'registered'" class="domain-button" type="button" data-testid="project-clone" :disabled="busy" @click="clone(repository.repositoryId)">{{ say('克隆到托管缓存', 'Clone to managed cache') }}</button>
+              </div>
             </div>
-            <button v-if="canScan" class="domain-button" type="button" data-testid="project-bind" @click="open('binding', repository.repositoryId, canSeeLocalPaths ? repository.location : undefined)">{{ say('绑定本地仓库', 'Bind local checkout') }}</button>
-            <button v-else-if="canManageWorkspace && repository.status === 'registered'" class="domain-button" type="button" data-testid="project-clone" :disabled="busy" @click="clone(repository.repositoryId)">{{ say('克隆到托管缓存', 'Clone to managed cache') }}</button>
-          </div>
-        </article>
+          </article>
+        </div>
       </div>
     </div>
     <dialog ref="dialog" class="domain-dialog project-dialog" :aria-label="dialogTitle" @close="onDialogClose" @cancel="onDialogClose">
@@ -495,11 +534,25 @@ const dialogSubmitText = computed(() => {
 </template>
 
 <style scoped>
+.project-directory { display: grid; gap: 4px; min-width: 0; padding: 8px; border: 1px solid var(--sh-border); background: var(--sh-card); border-radius: var(--sh-radius); }
+.project-directory h2 { padding: 4px 6px 8px; }
+.project-directory .domain-empty { padding: 12px; }
+.project-main > *, .project-grid > *, .project-list-item > * { min-width: 0; }
+.project-main .wb-status-bar-main { flex: 1 1 240px; min-width: 0; }
+.project-main .wb-tab:disabled { opacity: .6; }
+.project-main .wb-tab { max-width: 100%; white-space: normal; text-align: start; }
+.project-grid { display: grid; gap: 8px; align-items: start; grid-template-columns: repeat(auto-fill,minmax(min(100%,340px),1fr)); }
+.project-grid .domain-row { flex-wrap: wrap; }
+.project-grid .domain-button { max-width: 100%; white-space: normal; }
 .project-list-item,.repository-row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.repository-row { flex-wrap:wrap; border:1px solid var(--sh-border); border-radius:8px; padding:11px; }
+.repository-row { flex-wrap:wrap; border:1px solid var(--sh-border); border-radius:var(--sh-radius-md); padding:12px; background:var(--sh-card); }
 .repository-row > div { min-width:0; }
 .slot-detail { padding-top:8px; }
 .project-dialog { width:min(530px,calc(100% - 30px)); }
-.project-dialog fieldset { border:1px solid var(--sh-border); border-radius:8px; }
+.project-dialog fieldset { min-width:0; overflow-wrap:anywhere; border:1px solid var(--sh-border); border-radius:8px; }
+@media (max-width: 768px) {
+  .project-directory { max-height: 190px; overflow: auto; }
+  .project-main .wb-tab { padding-inline: 7px; font-size: 12px; }
+}
 .cleanup-files { max-height:180px; overflow:auto; overflow-wrap:anywhere; }
 </style>

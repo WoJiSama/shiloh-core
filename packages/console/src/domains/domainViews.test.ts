@@ -1,5 +1,5 @@
 ﻿import { flushPromises, mount } from '@vue/test-utils'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { consoleQueries } from '../lib/consoleQueries'
 import { useUiPreferences } from '../shared-ui'
@@ -42,10 +42,10 @@ function stubApi(overrides: Record<string, unknown> = {}) {
 async function openPage(domain: keyof typeof pages) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+    routes: [{ path: '/' + domain, component: pages[domain] }, { path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
   })
   await router.push('/' + domain)
-  return mount(pages[domain], { global: { plugins: [router] } })
+  return mount(RouterView, { global: { plugins: [router] } })
 }
 
 afterEach(() => {

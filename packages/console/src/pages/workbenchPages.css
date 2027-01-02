@@ -1,0 +1,91 @@
+.workbench-page {
+  gap: 14px;
+}
+
+.workbench-page > .domain-tabs.n-tabs {
+  min-width: 0;
+}
+
+.workbench-page > .domain-tabs > .n-tabs-nav {
+  border-bottom: 1px solid var(--sh-border);
+}
+
+.workbench-page .workbench-tab-label {
+  appearance: none;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--sh-radius-sm);
+  background: transparent;
+  color: var(--sh-text-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.workbench-page .workbench-tab-label:hover {
+  color: var(--sh-text);
+}
+
+.workbench-page .workbench-tab-label[aria-current='true'] {
+  color: var(--sh-brand);
+  font-weight: 620;
+}
+
+.workbench-page .workbench-tab-label:focus-visible {
+  outline: 2px solid var(--sh-brand);
+  outline-offset: -3px;
+}
+
+.workbench-page > .domain-tabs > .n-tab-pane {
+  padding-top: 14px;
+}
+
+.workbench-page .memory-controls {
+  padding: 12px;
+  border: 1px solid var(--sh-border);
+  border-radius: var(--sh-radius-md);
+  background: var(--sh-card);
+}
+
+.workbench-page .memory-panel,
+.workbench-page .memory-list {
+  gap: 12px;
+}
+
+.workbench-page .memory-card,
+.workbench-page .enrollment {
+  padding: 12px 14px;
+  border-color: var(--sh-border);
+  border-radius: var(--sh-radius-md);
+  background: var(--sh-card);
+}
+
+.workbench-page .memory-card[aria-current='true'] {
+  border-color: var(--sh-brand-border);
+}
+
+.workbench-page .memory-card .memory-actions,
+.workbench-page .memory-card .memory-tags {
+  min-width: 0;
+}
+
+.workbench-page .enrollment-card {
+  background: var(--sh-subtle);
+}
+
+.workbench-page .enrollment-card.invite-result {
+  background: var(--sh-brand-soft);
+}
+
+@media (max-width: 460px) {
+  .workbench-page .workbench-tab-label {
+    padding-inline: 8px;
+    font-size: 12px;
+  }
+
+  .workbench-page .memory-controls .memory-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

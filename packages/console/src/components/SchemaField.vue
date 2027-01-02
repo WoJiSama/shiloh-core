@@ -4,6 +4,7 @@ import { clientId as newClientId } from '../lib/clientId'
 import { computed, toRaw } from 'vue'
 import IdentityLabel from './IdentityLabel.vue'
 import { fieldIdentityKind } from '../lib/identities'
+import { useShilohText } from '../lib/shilohI18n'
 import {
   NSelect,
   NInput,
@@ -25,6 +26,22 @@ import {
 defineOptions({ name: 'SchemaField' })
 const props = defineProps<{ field: SchemaFieldDefinition; modelValue: any; applyHint?: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: any] }>()
+const { s, isEn, fmt } = useShilohText()
+const copy = computed(() => isEn.value ? {
+  minimum: 'Minimum', maximum: 'Maximum', step: 'Step',
+  credentialConfigured: 'Credential saved', credentialMissing: 'Credential required', credentialAction: '{field} credential action',
+  keep: 'Keep credential', replace: 'Replace credential', clear: 'Remove credential', enterCredential: 'Enter the new credential',
+  clearWarning: 'Saving removes the existing credential and switches platform access to anonymous.',
+  enterTag: 'Type a tag and press Enter', row: 'Item {number}', removeRow: 'Delete {field} item {number}',
+  noRows: 'No entries', addRow: 'Add {field}', unsupported: 'This field requires an updated console.',
+} : {
+  minimum: '最小', maximum: '最大', step: '步长',
+  credentialConfigured: '已配置凭据 · 内容不会回显', credentialMissing: '尚未配置凭据', credentialAction: '{field}处理方式',
+  keep: '保持现有', replace: '替换凭据', clear: '清除凭据', enterCredential: '输入新的凭据',
+  clearWarning: '保存时将删除现有凭据。平台访问会回退到匿名状态。',
+  enterTag: '输入后按回车', row: '第 {number} 项', removeRow: '删除{field}第{number}项',
+  noRows: '还没有条目', addRow: '添加{field}', unsupported: '不支持的字段组件：{component}，请更新控制台。',
+})
 const id = computed(() => `field-${props.field.field.replace(/[^a-zA-Z0-9_-]/g, '-')}`)
 const identityKind = computed(() => fieldIdentityKind(props.field.field))
 const identityValues = computed(() =>
@@ -53,9 +70,9 @@ const supported = [
 ]
 const constraints = computed(() => {
   const values: string[] = []
-  if (props.field.props?.min !== undefined) values.push(`最小 ${props.field.props.min}`)
-  if (props.field.props?.max !== undefined) values.push(`最大 ${props.field.props.max}`)
-  if (props.field.props?.step !== undefined) values.push(`步长 ${props.field.props.step}`)
+  if (props.field.props?.min !== undefined) values.push(`${copy.value.minimum} ${props.field.props.min}`)
+  if (props.field.props?.max !== undefined) values.push(`${copy.value.maximum} ${props.field.props.max}`)
+  if (props.field.props?.step !== undefined) values.push(`${copy.value.step} ${props.field.props.step}`)
   return values.join(' · ')
 })
 const rowIds = new WeakMap<object, string>()
@@ -106,18 +123,18 @@ function updateSecretAction(action: SecretDraft['action']) {
     />
     <template v-else-if="isSecret">
       <div class="credential-status">
-        {{ field.configured ? '已配置凭据 · 内容不会回显' : '尚未配置凭据' }}
+        {{ field.configured ? copy.credentialConfigured : copy.credentialMissing }}
       </div>
       <NRadioGroup
         :value="secret.action"
         size="small"
         :name="id"
-        :aria-label="field.label + '处理方式'"
+        :aria-label="fmt(copy.credentialAction, { field: field.label })"
         @update:value="updateSecretAction"
       >
-        <NRadioButton value="keep">保持现有</NRadioButton
-        ><NRadioButton value="replace">替换凭据</NRadioButton
-        ><NRadioButton value="clear">清除凭据</NRadioButton>
+        <NRadioButton value="keep">{{ copy.keep }}</NRadioButton
+        ><NRadioButton value="replace">{{ copy.replace }}</NRadioButton
+        ><NRadioButton value="clear">{{ copy.clear }}</NRadioButton>
       </NRadioGroup>
       <NInput
         v-if="secret.action === 'replace'"
@@ -125,11 +142,11 @@ function updateSecretAction(action: SecretDraft['action']) {
         type="password"
         show-password-on="click"
         :value="secret.value"
-        :placeholder="field.props?.placeholder || '输入新的凭据'"
+        :placeholder="field.props?.placeholder || copy.enterCredential"
         @update:value="(value) => emit('update:modelValue', { action: 'replace', value })"
       />
       <p v-else-if="secret.action === 'clear'" class="secret-warning">
-        保存时将删除现有凭据。平台访问会回退到匿名状态。
+        {{ copy.clearWarning }}
       </p>
     </template>
     <NSwitch
@@ -161,26 +178,26 @@ function updateSecretAction(action: SecretDraft['action']) {
     <NDynamicTags
       v-else-if="field.component === 'GTags'"
       :value="tags"
-      :input-props="{ placeholder: '输入后按回车' }"
+      :input-props="{ placeholder: copy.enterTag }"
       :aria-label="field.label"
       @update:value="(value: string[]) => emit('update:modelValue', value)"
     />
     <div v-else-if="field.component === 'GSubForm'" class="subform">
       <div v-for="(row, index) in rows" :key="rowKey(row)" class="subform-row">
         <div class="subform-row-heading">
-          <span>第 {{ index + 1 }} 项</span
+          <span>{{ fmt(copy.row, { number: index + 1 }) }}</span
           ><NButton
             size="tiny"
             quaternary
             type="error"
-            :aria-label="`删除${field.label}第${index + 1}项`"
+            :aria-label="fmt(copy.removeRow, { field: field.label, number: index + 1 })"
             @click="
               emit(
                 'update:modelValue',
                 rows.filter((_, i) => i !== index)
               )
             "
-            >删除</NButton
+            >{{ s.common.delete }}</NButton
           >
         </div>
         <div class="field-grid">
@@ -193,11 +210,11 @@ function updateSecretAction(action: SecretDraft['action']) {
           />
         </div>
       </div>
-      <p v-if="!rows.length" class="muted empty-rows">还没有条目</p>
-      <NButton size="small" secondary @click="addRow">添加{{ field.label }}</NButton>
+      <p v-if="!rows.length" class="muted empty-rows">{{ copy.noRows }}</p>
+      <NButton size="small" secondary @click="addRow">{{ fmt(copy.addRow, { field: field.label }) }}</NButton>
     </div>
     <NAlert v-else-if="!supported.includes(field.component)" type="error" :show-icon="false"
-      >不支持的字段组件：{{ field.component }}，请更新控制台。</NAlert
+      >{{ fmt(copy.unsupported, { component: field.component }) }}</NAlert
     >
     <div v-if="identityKind && identityValues.length" class="identity-hints">
       <IdentityLabel

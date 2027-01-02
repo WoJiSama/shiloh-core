@@ -16,6 +16,7 @@ import {
   type AutoCompleteOption
 } from 'naive-ui'
 import { WEB_SESSION_ID_PATTERN } from '../../../plugin-sdk/contracts/jarvisWeb'
+import { publicError } from '../domains/resource'
 import SaveBar from './SaveBar.vue'
 import { confirmAction } from '../lib/confirmDialog'
 import { usePluginLabels } from '../lib/pluginLabels'
@@ -62,8 +63,63 @@ const props = withDefaults(
   { section: 'all', layout: 'stacked' }
 )
 const emit = defineEmits<{ saved: [] }>()
-const { s, fmt } = useShilohText()
+const { s, fmt, isEn, locale } = useShilohText()
 const toast = useSafeMessage()
+
+const pageLabels = computed(() => isEn.value ? {
+  deviceId: 'Device ID', devicePersona: 'Device persona', deviceHint: 'Choose a paired device or enter its ID',
+  groupId: 'QQ group number', groupPersona: 'Group persona', groupHint: 'Choose a connected group or enter its QQ group number',
+  sessionId: 'Session ID', sessionPersona: 'Session persona', sessionHint: 'Enter default or a web session ID',
+  linkedPersona: 'Assigned persona', remove: 'Remove', removeBinding: 'Remove {binding} {number}',
+  uniqueBinding: 'Enter a unique {label} for each binding.', invalidBinding: '{label} must start with a letter or number and can include periods, underscores, and hyphens.',
+  missingPersona: 'Choose a persona for {id}.',
+  qqMemorySync: 'Sync memories from the owner’s QQ direct messages', defaultParticipation: 'Default group participation',
+  replyCooldown: 'Time between unsolicited replies (seconds)', wakeAliases: 'Name aliases (comma-separated)',
+  replyHelp: 'Mentions, quoted replies, names at the start of a message and follow-ups get an immediate response. For a name elsewhere in a message, Hespera checks the recent conversation. Cooldowns and hourly limits apply only to unsolicited replies. When several go unanswered, Hespera slows down and favors reactions.',
+  groupPolicy: 'Group policy {number}', groupNumber: 'Group number', enablePolicy: 'Enable group policy',
+  groupParticipation: 'Group participation', sharedHistory: 'Share this group’s history across QQ accounts for the same persona',
+  enabledExtensions: 'Enable extensions for this group', disabledExtensions: 'Disable extensions for this group',
+  chooseExtensions: 'Choose extensions', removePolicy: 'Delete group policy',
+  invalidCooldown: 'Enter a valid delay between unsolicited replies.', uniquePolicies: 'Enter a unique group number for each policy.',
+  governanceEnabled: 'Enable event-driven group governance', governanceRule: 'Governance rule {number}',
+  enableRule: 'Enable governance rule', dryRun: 'Dry run', dryRunHelp: 'Dry run records actions without muting members or recalling messages',
+  joinVerification: 'Join verification', joinTimeout: 'Join verification timeout (seconds)',
+  spamProtection: 'Flood protection', maximumMessages: 'Maximum messages per window', floodWindow: 'Flood detection window (seconds)',
+  adProtection: 'Ad detection', keywords: 'Ad keywords (one per line)', keywordHint: 'Enter a phrase, exact: for a full match, or regex: for a limited pattern',
+  exemptions: 'Flood and ad exemptions (one QQ account per line)', action: 'Moderation action', muteDuration: 'Mute duration (seconds)',
+  removeRule: 'Delete rule', uniqueRules: 'Enter a unique group number for each governance rule.',
+  requiredNumber: 'Enter a value for {label}.', numberRange: '{label} must be a whole number from {min} to {max}.',
+} : {
+  deviceId: '设备 ID', devicePersona: '设备绑定人设', deviceHint: '选择已配对设备，或输入设备 ID',
+  groupId: 'QQ 群号', groupPersona: '群绑定人设', groupHint: '选择已接入群聊，或输入 QQ 群号',
+  sessionId: '会话 ID', sessionPersona: '会话绑定人设', sessionHint: '例如 default 或工作台中的 web-… 会话 ID',
+  linkedPersona: '绑定人设', remove: '移除', removeBinding: '移除{binding} {number}',
+  uniqueBinding: '请为每条绑定填写唯一的{label}', invalidBinding: '{label}须以字母或数字开头，可包含点、下划线和连字符',
+  missingPersona: '请为 {id} 选择人设',
+  qqMemorySync: 'QQ 本人私聊记忆同步', defaultParticipation: '默认群聊参与模式',
+  replyCooldown: '主动插话防刷屏冷却（秒）', wakeAliases: '唤醒别名（逗号分隔）',
+  replyHelp: '@ 机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬 Hespera」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。',
+  groupPolicy: '群策略 {number}', groupNumber: '群号', enablePolicy: '启用群策略',
+  groupParticipation: '群参与模式', sharedHistory: '同一角色跨 QQ 账号共享本群对话历史',
+  enabledExtensions: '为本群启用的扩展', disabledExtensions: '为本群停用的扩展',
+  chooseExtensions: '选择扩展包', removePolicy: '删除群策略',
+  invalidCooldown: '请填写有效的主动插话防刷屏冷却', uniquePolicies: '请为每条群策略填写唯一的群号',
+  governanceEnabled: '启用事件驱动群治理', governanceRule: '群治理规则 {number}',
+  enableRule: '启用群治理规则', dryRun: '安全演练模式', dryRunHelp: '安全演练模式（仅记录审计日志，不执行禁言/撤回）',
+  joinVerification: '入群验证', joinTimeout: '入群验证超时（秒）',
+  spamProtection: '刷屏防护', maximumMessages: '窗口内最多消息数', floodWindow: '刷屏统计窗口（秒）',
+  adProtection: '广告拦截', keywords: '广告关键词（每行一个）', keywordHint: '普通包含匹配、exact:整句 或 regex:受限正则',
+  exemptions: '刷屏和广告白名单（每行一个 QQ 号）', action: '处置模式', muteDuration: '禁言时长（秒）',
+  removeRule: '删除规则', uniqueRules: '请为每条群治理规则填写唯一的群号',
+  requiredNumber: '请填写{label}', numberRange: '{label}须为 {min} 到 {max} 的整数',
+})
+
+class SettingsFieldError extends Error {}
+function workbenchSectionError(cause: unknown) {
+  return isEn.value && props.section !== 'all' && props.section !== 'runtime' && props.section !== 'mcp' && !(cause instanceof SettingsFieldError)
+    ? publicError(locale.value, cause)
+    : errorText(cause)
+}
 
 const runtimeCategories = computed(() => [
   { value: 'schedule' as const, label: s.value.settings.catSchedule },
@@ -156,27 +212,27 @@ const bindingSections = computed(() => [
     kind: 'devicePersonas' as const,
     title: s.value.settings.bindDevicesTitle,
     add: s.value.settings.bindDevicesAdd,
-    target: '设备 ID',
-    persona: '设备绑定人设',
-    placeholder: '选择已配对设备，或输入设备 ID',
+    target: pageLabels.value.deviceId,
+    persona: pageLabels.value.devicePersona,
+    placeholder: pageLabels.value.deviceHint,
     empty: s.value.settings.bindDevicesEmpty
   },
   {
     kind: 'groupPersonas' as const,
     title: s.value.settings.bindGroupsTitle,
     add: s.value.settings.bindGroupsAdd,
-    target: 'QQ 群号',
-    persona: '群绑定人设',
-    placeholder: '选择已接入群聊，或输入 QQ 群号',
+    target: pageLabels.value.groupId,
+    persona: pageLabels.value.groupPersona,
+    placeholder: pageLabels.value.groupHint,
     empty: s.value.settings.bindGroupsEmpty
   },
   {
     kind: 'sessionPersonas' as const,
     title: s.value.settings.bindSessionsTitle,
     add: s.value.settings.bindSessionsAdd,
-    target: '会话 ID',
-    persona: '会话绑定人设',
-    placeholder: '例如 default 或工作台中的 web-… 会话 ID',
+    target: pageLabels.value.sessionId,
+    persona: pageLabels.value.sessionPersona,
+    placeholder: pageLabels.value.sessionHint,
     empty: s.value.settings.bindSessionsEmpty
   }
 ])
@@ -528,24 +584,24 @@ function personaBindingsFrom(
     for (const row of bindings[kind]) {
       const id = row.targetId.trim()
       const personaId = row.personaId.trim()
-      if (!id || rows.has(id)) throw new Error(`请为每条绑定填写唯一的${label}`)
+      if (!id || rows.has(id)) throw new SettingsFieldError(fmt(pageLabels.value.uniqueBinding, { label }))
       const validId =
         kind === 'sessionPersonas'
           ? WEB_SESSION_ID_PATTERN.test(id)
           : kind === 'groupPersonas' || /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(id)
       if (!validId) {
-        throw new Error(`${label}须以字母或数字开头，可包含点、下划线和连字符`)
+        throw new SettingsFieldError(fmt(pageLabels.value.invalidBinding, { label }))
       }
-      if (!personaId) throw new Error(`请为 ${id} 选择人设`)
+      if (!personaId) throw new SettingsFieldError(fmt(pageLabels.value.missingPersona, { id }))
       rows.set(id, personaId)
     }
     return Object.fromEntries(rows)
   }
   return {
     defaultPersonaId: bindings.defaultPersonaId.trim() || 'default',
-    devicePersonas: bindingMap('devicePersonas', '设备 ID'),
-    groupPersonas: bindingMap('groupPersonas', 'QQ 群号'),
-    sessionPersonas: bindingMap('sessionPersonas', '会话 ID')
+    devicePersonas: bindingMap('devicePersonas', pageLabels.value.deviceId),
+    groupPersonas: bindingMap('groupPersonas', pageLabels.value.groupId),
+    sessionPersonas: bindingMap('sessionPersonas', pageLabels.value.sessionId)
   }
 }
 
@@ -609,7 +665,7 @@ function addMcpServer() {
 }
 
 function numberField(value: number | null, label: string) {
-  if (value === null || !Number.isFinite(value)) throw new Error(`请填写${label}`)
+  if (value === null || !Number.isFinite(value)) throw new SettingsFieldError(fmt(pageLabels.value.requiredNumber, { label }))
   return value
 }
 
@@ -634,7 +690,7 @@ function endpoint(value: string, label: string) {
 function boundedInteger(value: number | null, min: number, max: number, label: string) {
   const number = numberField(value, label)
   if (!Number.isInteger(number) || number < min || number > max) {
-    throw new Error(`${label}须为 ${min} 到 ${max} 的整数`)
+    throw new SettingsFieldError(fmt(pageLabels.value.numberRange, { label, min, max }))
   }
   return number
 }
@@ -645,15 +701,15 @@ function groupGovernanceFrom(settings: SettingsDraft['groupGovernance']): GroupG
     enabled: settings.enabled,
     rules: settings.rules.map(({ rowKey, groupId, adKeywordsText, whitelistUserIdsText, ...rule }) => {
       const id = groupId.trim()
-      if (!id || ids.has(id)) throw new Error('请为每条群治理规则填写唯一的群号')
+      if (!id || ids.has(id)) throw new SettingsFieldError(pageLabels.value.uniqueRules)
       ids.add(id)
       return {
         ...rule,
         groupId: id,
-        joinTimeoutSeconds: boundedInteger(rule.joinTimeoutSeconds, 30, 1800, '入群验证超时'),
-        burstMaxMessages: boundedInteger(rule.burstMaxMessages, 3, 30, '窗口内最多消息数'),
-        burstWindowSeconds: boundedInteger(rule.burstWindowSeconds, 3, 120, '刷屏统计窗口'),
-        muteDurationSeconds: boundedInteger(rule.muteDurationSeconds, 60, 86400, '禁言时长'),
+        joinTimeoutSeconds: boundedInteger(rule.joinTimeoutSeconds, 30, 1800, pageLabels.value.joinTimeout),
+        burstMaxMessages: boundedInteger(rule.burstMaxMessages, 3, 30, pageLabels.value.maximumMessages),
+        burstWindowSeconds: boundedInteger(rule.burstWindowSeconds, 3, 120, pageLabels.value.floodWindow),
+        muteDurationSeconds: boundedInteger(rule.muteDurationSeconds, 60, 86400, pageLabels.value.muteDuration),
         adKeywords: adKeywordsText.split(/\r?\n/u).map((keyword) => keyword.trim()).filter(Boolean),
         ...(!whitelistUserIdsText.trim() && rule.whitelistUserIds === undefined ? {} : {
           whitelistUserIds: whitelistUserIdsText.split(/\r?\n/u).map((id) => id.trim()).filter(Boolean)
@@ -728,9 +784,9 @@ function mcpServersFrom(servers: McpServerDraft[]): JarvisMcpServerSetting[] {
 
 function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
   const { groupCooldownSeconds, wakeAliasesText, groupPolicies, ...settings } = form
-  const groupCooldownMs = Math.round(numberField(groupCooldownSeconds, '主动插话防刷屏冷却') * 1000)
+  const groupCooldownMs = Math.round(numberField(groupCooldownSeconds, pageLabels.value.replyCooldown) * 1000)
   if (!Number.isSafeInteger(groupCooldownMs) || groupCooldownMs < 0) {
-    throw new Error('请填写有效的主动插话防刷屏冷却')
+    throw new SettingsFieldError(pageLabels.value.invalidCooldown)
   }
   const groupIds = new Set<string>()
   return {
@@ -745,7 +801,7 @@ function qqKernelFrom(form: QqKernelDraft): QqKernelSettings {
             .filter(Boolean),
     groupPolicies: groupPolicies.map(({ rowKey, groupId, ...policy }) => {
       const id = groupId.trim()
-      if (!id || groupIds.has(id)) throw new Error('请为每条群策略填写唯一的群号')
+      if (!id || groupIds.has(id)) throw new SettingsFieldError(pageLabels.value.uniquePolicies)
       groupIds.add(id)
       return { ...policy, groupId: id }
     })
@@ -852,7 +908,7 @@ async function loadMountedExtensions() {
     if (!controller.signal.aborted) {
       mountedExtensions.value = []
       if (!(cause instanceof ApiError && cause.status === 404)) {
-        extensionsError.value = fmt(s.value.settings.extensionsLoadError, { error: errorText(cause) })
+        extensionsError.value = fmt(s.value.settings.extensionsLoadError, { error: workbenchSectionError(cause) })
       }
     }
   } finally {
@@ -931,7 +987,7 @@ async function load(force = false) {
       void loadMcpServers()
     }
   } catch (cause) {
-    if (!leaving) problem.value = errorText(cause)
+    if (!leaving) problem.value = workbenchSectionError(cause)
   }
 }
 
@@ -959,7 +1015,7 @@ async function save() {
     ) {
       conflict.value = true
     } else {
-      problem.value = errorText(cause)
+      problem.value = workbenchSectionError(cause)
     }
   } finally {
     saving.value = false
@@ -1008,6 +1064,7 @@ onBeforeUnmount(() => {
 <template>
   <NForm
     class="jarvis-settings"
+    :class="{ 'workbench-settings': section === 'personas' || section === 'qq' || section === 'governance' }"
     size="small"
     :show-feedback="false"
     :disabled="busy"
@@ -1036,10 +1093,10 @@ onBeforeUnmount(() => {
         <section v-if="showsSection('governance')" class="settings-section" :aria-label="s.settings.secGovernance">
           <h3 v-if="section === 'all'">{{ s.settings.secGovernance }}</h3>
           <div class="settings-heading">
-            <NFormItem label="启用事件驱动群治理">
+            <NFormItem :label="pageLabels.governanceEnabled">
               <NSwitch
                 v-model:value="draft.groupGovernance.enabled"
-                aria-label="启用事件驱动群治理"
+                :aria-label="pageLabels.governanceEnabled"
               />
             </NFormItem>
             <NButton size="small" secondary :disabled="busy" @click="addGovernanceRule">
@@ -1052,95 +1109,95 @@ onBeforeUnmount(() => {
             :key="rule.rowKey"
             class="settings-entry"
             role="group"
-            :aria-label="`群治理规则 ${index + 1}`"
+            :aria-label="fmt(pageLabels.governanceRule, { number: index + 1 })"
           >
             <div class="settings-grid">
-              <NFormItem label="群号">
+              <NFormItem :label="pageLabels.groupNumber">
                 <NAutoComplete
                   v-model:value="rule.groupId"
                   :options="targetOptions('groupPersonas', rule.groupId)"
                   :render-label="renderTargetLabel"
                   :get-show="() => true"
-                  :input-props="{ 'aria-label': '群号', inputmode: 'numeric', maxlength: 160 }"
-                  placeholder="选择已接入群聊，或输入 QQ 群号"
+                  :input-props="{ 'aria-label': pageLabels.groupNumber, inputmode: 'numeric', maxlength: 160 }"
+                  :placeholder="pageLabels.groupHint"
                 />
               </NFormItem>
-              <NFormItem label="启用群治理规则">
-                <NSwitch v-model:value="rule.enabled" aria-label="启用群治理规则" />
+              <NFormItem :label="pageLabels.enableRule">
+                <NSwitch v-model:value="rule.enabled" :aria-label="pageLabels.enableRule" />
               </NFormItem>
             </div>
-            <NFormItem label="安全演练模式（仅记录审计日志，不执行禁言/撤回）">
-              <NSwitch v-model:value="rule.dryRun" aria-label="安全演练模式" />
+            <NFormItem :label="pageLabels.dryRunHelp">
+              <NSwitch v-model:value="rule.dryRun" :aria-label="pageLabels.dryRun" />
             </NFormItem>
             <div class="settings-grid">
-              <NFormItem label="入群验证">
-                <NSwitch v-model:value="rule.joinVerificationEnabled" aria-label="入群验证" />
+              <NFormItem :label="pageLabels.joinVerification">
+                <NSwitch v-model:value="rule.joinVerificationEnabled" :aria-label="pageLabels.joinVerification" />
               </NFormItem>
-              <NFormItem label="入群验证超时（秒）">
+              <NFormItem :label="pageLabels.joinTimeout">
                 <NInputNumber
                   v-model:value="rule.joinTimeoutSeconds"
                   :min="30"
                   :max="1800"
                   :precision="0"
-                  :input-props="{ 'aria-label': '入群验证超时（秒）' }"
+                  :input-props="{ 'aria-label': pageLabels.joinTimeout }"
                 />
               </NFormItem>
-              <NFormItem label="刷屏防护">
-                <NSwitch v-model:value="rule.burstEnabled" aria-label="刷屏防护" />
+              <NFormItem :label="pageLabels.spamProtection">
+                <NSwitch v-model:value="rule.burstEnabled" :aria-label="pageLabels.spamProtection" />
               </NFormItem>
               <div class="settings-grid governance-thresholds">
-                <NFormItem label="窗口内最多消息数">
+                <NFormItem :label="pageLabels.maximumMessages">
                   <NInputNumber
                     v-model:value="rule.burstMaxMessages"
                     :min="3"
                     :max="30"
                     :precision="0"
-                    :input-props="{ 'aria-label': '窗口内最多消息数' }"
+                    :input-props="{ 'aria-label': pageLabels.maximumMessages }"
                   />
                 </NFormItem>
-                <NFormItem label="刷屏统计窗口（秒）">
+                <NFormItem :label="pageLabels.floodWindow">
                   <NInputNumber
                     v-model:value="rule.burstWindowSeconds"
                     :min="3"
                     :max="120"
                     :precision="0"
-                    :input-props="{ 'aria-label': '刷屏统计窗口（秒）' }"
+                    :input-props="{ 'aria-label': pageLabels.floodWindow }"
                   />
                 </NFormItem>
               </div>
-              <NFormItem label="广告拦截">
-                <NSwitch v-model:value="rule.adGuardEnabled" aria-label="广告拦截" />
+              <NFormItem :label="pageLabels.adProtection">
+                <NSwitch v-model:value="rule.adGuardEnabled" :aria-label="pageLabels.adProtection" />
               </NFormItem>
-              <NFormItem label="广告关键词（每行一个）">
+              <NFormItem :label="pageLabels.keywords">
                 <NInput
                   v-model:value="rule.adKeywordsText"
                   type="textarea"
-                  placeholder="普通包含匹配、exact:整句 或 regex:受限正则"
-                  :input-props="{ 'aria-label': '广告关键词（每行一个）' }"
+                  :placeholder="pageLabels.keywordHint"
+                  :input-props="{ 'aria-label': pageLabels.keywords }"
                 />
               </NFormItem>
-              <NFormItem label="刷屏和广告白名单（每行一个 QQ 号）">
+              <NFormItem :label="pageLabels.exemptions">
                 <NInput
                   v-model:value="rule.whitelistUserIdsText"
                   type="textarea"
-                  :input-props="{ 'aria-label': '刷屏和广告白名单（每行一个 QQ 号）' }"
+                  :input-props="{ 'aria-label': pageLabels.exemptions }"
                 />
               </NFormItem>
-              <NFormItem label="处置模式">
+              <NFormItem :label="pageLabels.action">
                 <NSelect
                   v-model:value="rule.actionMode"
                   :options="governanceActionOptions"
                   :virtual-scroll="false"
-                  aria-label="处置模式"
+                  :aria-label="pageLabels.action"
                 />
               </NFormItem>
-              <NFormItem label="禁言时长（秒）">
+              <NFormItem :label="pageLabels.muteDuration">
                 <NInputNumber
                   v-model:value="rule.muteDurationSeconds"
                   :min="60"
                   :max="86400"
                   :precision="0"
-                  :input-props="{ 'aria-label': '禁言时长（秒）' }"
+                  :input-props="{ 'aria-label': pageLabels.muteDuration }"
                 />
               </NFormItem>
             </div>
@@ -1151,7 +1208,7 @@ onBeforeUnmount(() => {
               :disabled="busy"
               @click="removeGovernanceRule(index)"
             >
-              删除规则
+              {{ pageLabels.removeRule }}
             </NButton>
           </div>
         </section>
@@ -1220,38 +1277,35 @@ onBeforeUnmount(() => {
               <NSwitch v-model:value="draft.qqKernel[item.key]" :aria-label="item.label" />
             </NFormItem>
           </div>
-          <NFormItem label="QQ 本人私聊记忆同步">
-            <NSwitch v-model:value="draft.qqOwnerMemorySync" aria-label="QQ 本人私聊记忆同步" />
+          <NFormItem :label="pageLabels.qqMemorySync">
+            <NSwitch v-model:value="draft.qqOwnerMemorySync" :aria-label="pageLabels.qqMemorySync" />
           </NFormItem>
-          <NFormItem label="默认群聊参与模式">
+          <NFormItem :label="pageLabels.defaultParticipation">
             <NSelect
               v-model:value="draft.qqKernel.defaultGroupParticipation"
               :options="groupParticipationOptions"
               :virtual-scroll="false"
-              aria-label="默认群聊参与模式"
+              :aria-label="pageLabels.defaultParticipation"
             />
           </NFormItem>
           <div class="settings-grid">
-            <NFormItem label="主动插话防刷屏冷却（秒）">
+            <NFormItem :label="pageLabels.replyCooldown">
               <NInputNumber
                 v-model:value="draft.qqKernel.groupCooldownSeconds"
                 :min="0"
-                :input-props="{ 'aria-label': '主动插话防刷屏冷却（秒）' }"
+                :input-props="{ 'aria-label': pageLabels.replyCooldown }"
               />
             </NFormItem>
-            <NFormItem label="唤醒别名（逗号分隔）">
+            <NFormItem :label="pageLabels.wakeAliases">
               <NInput
                 v-model:value="draft.qqKernel.wakeAliasesText"
                 :placeholder="s.settings.wakeAliasPlaceholder"
-                :input-props="{ 'aria-label': '唤醒别名（逗号分隔）' }"
+                :input-props="{ 'aria-label': pageLabels.wakeAliases }"
               />
             </NFormItem>
           </div>
 
-          <p class="muted">
-            @
-            机器人、引用回复、句首叫名字或延续刚进行的对话均立即响应，不受冷却影响；名字在句中或句尾时会结合近期对话判断（如「咬咬 Hespera」）。防刷屏冷却与每小时上限仅限制无人点名时的主动插话，连续插话无人接茬时会自动收紧节奏并优先用表情表态。
-          </p>
+          <p class="muted">{{ pageLabels.replyHelp }}</p>
 
           <header class="settings-heading">
             <h4 id="default-group-extensions-title">{{ s.settings.subDefaultExtensions }}</h4>
@@ -1320,53 +1374,53 @@ onBeforeUnmount(() => {
             :key="policy.rowKey"
             class="settings-entry"
             role="group"
-            :aria-label="`群策略 ${index + 1}`"
+            :aria-label="fmt(pageLabels.groupPolicy, { number: index + 1 })"
           >
             <div class="settings-grid">
-              <NFormItem label="群号">
+              <NFormItem :label="pageLabels.groupNumber">
                 <NInput
                   v-model:value="policy.groupId"
-                  :input-props="{ 'aria-label': '群号', inputmode: 'numeric' }"
+                  :input-props="{ 'aria-label': pageLabels.groupNumber, inputmode: 'numeric' }"
                 />
               </NFormItem>
-              <NFormItem label="启用群策略">
-                <NSwitch v-model:value="policy.enabled" aria-label="启用群策略" />
+              <NFormItem :label="pageLabels.enablePolicy">
+                <NSwitch v-model:value="policy.enabled" :aria-label="pageLabels.enablePolicy" />
               </NFormItem>
             </div>
-            <NFormItem label="群参与模式">
+            <NFormItem :label="pageLabels.groupParticipation">
               <NSelect
                 v-model:value="policy.participationMode"
                 :options="groupParticipationOptions"
                 :virtual-scroll="false"
-                aria-label="群参与模式"
+                :aria-label="pageLabels.groupParticipation"
               />
             </NFormItem>
-            <NFormItem label="同一角色跨 QQ 账号共享本群对话历史">
+            <NFormItem :label="pageLabels.sharedHistory">
               <NSwitch
                 :value="policy.shareHistoryAcrossAccounts === true"
-                aria-label="同一角色跨 QQ 账号共享本群对话历史"
+                :aria-label="pageLabels.sharedHistory"
                 @update:value="policy.shareHistoryAcrossAccounts = $event"
               />
             </NFormItem>
-            <NFormItem label="为本群启用的扩展">
+            <NFormItem :label="pageLabels.enabledExtensions">
               <NSelect
                 multiple
                 :value="policy.enabledExtensions ?? null"
                 :options="extensionOptions"
                 :virtual-scroll="false"
-                placeholder="选择扩展包"
-                aria-label="为本群启用的扩展"
+                :placeholder="pageLabels.chooseExtensions"
+                :aria-label="pageLabels.enabledExtensions"
                 @update:value="setGroupExtensionOverride(policy, 'enabledExtensions', $event)"
               />
             </NFormItem>
-            <NFormItem label="为本群停用的扩展">
+            <NFormItem :label="pageLabels.disabledExtensions">
               <NSelect
                 multiple
                 :value="policy.disabledExtensions ?? null"
                 :options="extensionOptions"
                 :virtual-scroll="false"
-                placeholder="选择扩展包"
-                aria-label="为本群停用的扩展"
+                :placeholder="pageLabels.chooseExtensions"
+                :aria-label="pageLabels.disabledExtensions"
                 @update:value="setGroupExtensionOverride(policy, 'disabledExtensions', $event)"
               />
             </NFormItem>
@@ -1376,7 +1430,7 @@ onBeforeUnmount(() => {
               type="error"
               :disabled="busy"
               @click="removeGroupPolicy(index)"
-              >删除群策略</NButton
+              >{{ pageLabels.removePolicy }}</NButton
             >
           </div>
         </section>
@@ -1433,7 +1487,7 @@ onBeforeUnmount(() => {
                     :input-props="{ 'aria-label': `${binding.target} ${index + 1}` }"
                   />
                 </NFormItem>
-                <NFormItem label="绑定人设">
+                <NFormItem :label="pageLabels.linkedPersona">
                   <NSelect
                     v-model:value="row.personaId"
                     :options="personaSelectOptions"
@@ -1446,10 +1500,10 @@ onBeforeUnmount(() => {
                 size="small"
                 tertiary
                 type="error"
-                :aria-label="`移除${binding.title} ${index + 1}`"
+                :aria-label="fmt(pageLabels.removeBinding, { binding: binding.title, number: index + 1 })"
                 :disabled="busy"
                 @click="draft.personaBindings[binding.kind].splice(index, 1)"
-                >移除</NButton
+                >{{ pageLabels.remove }}</NButton
               >
             </div>
           </div>
@@ -1827,6 +1881,23 @@ onBeforeUnmount(() => {
 }
 .settings-blocks {
   gap: var(--sp-6);
+}
+.workbench-settings,
+.workbench-settings :is(.settings-body, .settings-blocks, .settings-section, .binding-section, .settings-footer) {
+  gap: 12px;
+}
+.workbench-settings .settings-entry {
+  padding: 12px;
+  border-color: var(--sh-border);
+  border-radius: var(--sh-radius-md);
+  background: var(--sh-subtle);
+}
+.workbench-settings .settings-section {
+  padding-bottom: 12px;
+}
+.workbench-settings .settings-section h3 {
+  color: var(--sh-text-2);
+  font-size: 14px;
 }
 .categorized {
   grid-template-columns: var(--runtime-menu-width) minmax(0, 1fr);
