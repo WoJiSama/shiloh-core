@@ -1,16 +1,18 @@
 ﻿<script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { BellRing, CheckCircle2, Copy, Download, Laptop, Plus, RefreshCw, Server, Terminal } from 'lucide-vue-next'
+import { BellRing, CheckCircle2, ChevronRight, Copy, Download, Laptop, Plus, RefreshCw, Server, Terminal } from 'lucide-vue-next'
 import { authState } from '../../lib/api'
-import { confirmAction } from '../../lib/confirmDialog'
+import { activeConfirmDialog, confirmAction } from '../../lib/confirmDialog'
 import { copyText } from '../../lib/copyText'
 import { actOnDeviceNode, availableOperations, type DeviceNode, type DeviceNodesSnapshot } from '../../lib/deviceNodes'
 import type { EnrollmentDevice, EnrollmentInvite, EnrollmentKind, EnrollmentSnapshot } from '../../lib/enrollmentApi'
 import { allowsInsecureHttp } from '../../lib/workspace'
 import { consoleQueries } from '../../lib/consoleQueries'
 import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
+import { accountPoolTag } from '../models/platformAccounts'
 import { post, publicError, useDomainResource } from '../resource'
+import DeviceDetailDrawer from './DeviceDetailDrawer.vue'
 import '../domain.css'
 
 const { locale, t } = useUiPreferences()
@@ -74,6 +76,15 @@ const searchText = ref('')
 const addDialog = ref<HTMLDialogElement>()
 const addDialogOpen = ref(false)
 const addTab = ref<AddDeviceTab>('Desktop')
+const selectedId = ref<string>()
+const refreshButton = ref<HTMLButtonElement>()
+let detailTrigger: HTMLElement | undefined
+const detailSession = computed(() => identity.value ? JSON.stringify([
+  identity.value.tenantId, identity.value.userId, identity.value.sessionEpoch, identity.value.role,
+]) : '')
+const detailLabels = computed(() => locale.value === 'zh-CN'
+  ? { open: '查看设备详情', trigger: '查看「{name}」的设备详情' }
+  : { open: 'View device details', trigger: 'View details for {name}' })
 
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
@@ -184,6 +195,23 @@ const filteredDevices = computed(() => {
   })
 })
 
+const selectedDevice = computed(() => unifiedDevices.value.find((item) => item.deviceId === selectedId.value))
+const selectedEnrollment = computed(() => selectedDevice.value?.enrollment)
+const selectedCanRevoke = computed(() => canRevoke(selectedEnrollment.value))
+const selectedCanTransfer = computed(() => {
+  if (!canPair.value) return false
+  const record = selectedEnrollment.value
+  return record ? canRevoke(record) && isDesktopEnrollment(record) :
+    !identity.value && enrollment.value?.managedBy !== 'platform' && selectedDevice.value?.transport === 'desktop-tauri'
+})
+const selectedPetEnabled = computed(() => {
+  const device = selectedDevice.value
+  if (!device || !canPair.value || !pets.value) return
+  const record = device.enrollment
+  const personalDesktop = record && !record.configurationManaged && record.kind === 'Desktop' && record.status === 'approved'
+  if (personalDesktop || device.node && canUsePet(device.node)) return petDevices.value.has(device.deviceId)
+})
+
 const onlineCount = computed(() => unifiedDevices.value.filter((item) => item.online).length)
 
 function canUsePet(node: DeviceNode) {
@@ -192,6 +220,27 @@ function canUsePet(node: DeviceNode) {
   if (record) return !record.configurationManaged && record.kind === 'Desktop' && record.status === 'approved'
   return !identity.value && enrollment.value?.managedBy !== 'platform' && node.transport === 'desktop-tauri'
 }
+
+function canRevoke(device: EnrollmentDevice | undefined): device is EnrollmentDevice {
+  return canPair.value && device?.status === 'approved' && !device.configurationManaged
+}
+
+function openDeviceDetail(deviceId: string, trigger: EventTarget | null) {
+  if (addDialogOpen.value || activeConfirmDialog.value) return
+  detailTrigger = trigger instanceof HTMLElement ? trigger : undefined
+  selectedId.value = deviceId
+}
+
+function closeDeviceDetail() {
+  if (!selectedId.value) return
+  const previous = detailTrigger
+  detailTrigger = undefined
+  selectedId.value = undefined
+  void nextTick(() => (previous?.isConnected ? previous : refreshButton.value)?.focus())
+}
+
+watch(detailSession, closeDeviceDetail)
+watch(selectedDevice, (device) => { if (!device) closeDeviceDetail() })
 
 function controlName(deviceId: string) {
   const self = enrollment.value?.self
@@ -228,6 +277,7 @@ function clearActionNotice() {
 
 function openAddDialog(tab?: AddDeviceTab) {
   if (!canOpenAddDialog.value) return
+  closeDeviceDetail()
   addTab.value = tab ?? (canPair.value ? 'Desktop' : 'ssh')
   actionError.value = undefined
   addDialogOpen.value = true
@@ -408,16 +458,15 @@ async function decide(device: EnrollmentDevice, decision: 'approve' | 'deny' | '
       return
     }
     delete codeErrors[device.deviceId]
-  } else if (
-    !(await confirmAction({
-      title: t(decision === 'revoke' ? 'devices.revoke' : 'common.reject'),
-      message: t('devices.confirmAction'),
-      confirmText: t('common.confirm'),
-      cancelText: t('common.cancel'),
-      danger: true,
-    }))
-  ) {
-    return
+  } else {
+    const session = detailSession.value
+    const latest = () => enrollmentById.value.get(device.deviceId)
+    if (decision === 'revoke' && !canRevoke(latest())) return
+    const confirmed = await confirmAction({
+      title: t(decision === 'revoke' ? 'devices.revoke' : 'common.reject'), message: t('devices.confirmAction'),
+      confirmText: t('common.confirm'), cancelText: t('common.cancel'), danger: true,
+    })
+    if (!confirmed || session !== detailSession.value || !canPair.value || decision === 'revoke' && !canRevoke(latest())) return
   }
   return perform(async () => {
     if (decision === 'approve') {
@@ -426,7 +475,7 @@ async function decide(device: EnrollmentDevice, decision: 'approve' | 'deny' | '
     }
     await post('/api/enrollment/decision', {
       deviceId: device.deviceId, decision, ...(decision === 'approve' ? { verificationCode: codes[device.deviceId]?.trim() } : {}),
-    }, ['device-nodes', 'enrollment'])
+    }, ['device-nodes', 'enrollment', accountPoolTag])
     delete codes[device.deviceId]
     delete codeErrors[device.deviceId]
     if (decision === 'approve') {
@@ -481,6 +530,11 @@ function canUpgrade(node: DeviceNode) {
   return canUseSsh.value && nodeData.value && availableOperations(node, nodeData.value, Date.now()).some((operation) => operation.id === 'upgrade')
 }
 
+function refreshDeviceDetail() {
+  refresh()
+  if (identity.value?.role === 'owner') consoleQueries.invalidate([accountPoolTag])
+}
+
 function requestUpgrade(node: DeviceNode) {
   if (!canUpgrade(node)) return
   return perform(async () => {
@@ -510,11 +564,11 @@ async function approveUpgrade(node: DeviceNode) {
 </script>
 
 <template>
-  <section class="domain">
+  <section class="domain" :inert="!!selectedDevice">
     <header class="domain-header">
       <div><h1>{{ t('nav.devices') }}</h1><p>{{ t('devices.description') }}</p></div>
       <div class="domain-actions">
-        <button type="button" class="domain-button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
+        <button ref="refreshButton" type="button" class="domain-button" @click="refresh"><RefreshCw :size="14" />{{ t('common.refresh') }}</button>
         <button
           v-if="canOpenAddDialog"
           type="button"
@@ -577,7 +631,7 @@ async function approveUpgrade(node: DeviceNode) {
       </div>
     </div>
 
-    <p v-if="actionError && !addDialogOpen" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
+    <p v-if="actionError && !addDialogOpen && !selectedDevice" class="domain-error" role="alert">{{ publicError(locale, actionError) }}</p>
     <div v-if="actionNotice" class="device-approved-notice domain-row domain-split" role="status">
       <div class="domain-row">
         <CheckCircle2 :size="16" />
@@ -716,14 +770,27 @@ async function approveUpgrade(node: DeviceNode) {
         <article
           v-for="item in filteredDevices"
           :key="item.deviceId"
-          class="wb-tile"
+          class="wb-tile device-tile"
           data-testid="device-item"
           :data-device-id="item.deviceId"
         >
           <div class="wb-tile-head">
             <div class="wb-tile-title">
               <span class="wb-dot" :data-tone="item.online ? 'ok' : undefined" aria-hidden="true" />
-              <h3 class="domain-truncate">{{ item.name }}</h3>
+              <h3 class="device-tile-name">
+                <button
+                  type="button"
+                  class="device-open-details"
+                  data-testid="device-open-details"
+                  :aria-label="detailLabels.trigger.replace('{name}', () => item.name)"
+                  :title="detailLabels.open"
+                  aria-haspopup="dialog"
+                  @click.stop="openDeviceDetail(item.deviceId, $event.currentTarget)"
+                >
+                  <span class="domain-truncate">{{ item.name }}</span>
+                  <ChevronRight :size="14" aria-hidden="true" />
+                </button>
+              </h3>
             </div>
             <span class="domain-badge" :data-tone="item.online ? 'ok' : undefined">
               {{ item.node ? t(item.online ? 'common.online' : 'common.offline') : t('devices.waitingOnline') }}
@@ -763,7 +830,7 @@ async function approveUpgrade(node: DeviceNode) {
                 data-testid="device-pet-toggle"
                 :disabled="busy"
                 :aria-pressed="petDevices.has(item.deviceId)"
-                @click="changePet(item.node, !petDevices.has(item.deviceId))"
+                @click.stop="changePet(item.node, !petDevices.has(item.deviceId))"
               >
                 {{ t(petDevices.has(item.deviceId) ? 'workbench.disablePet' : 'workbench.enablePet') }}
               </button>
@@ -772,7 +839,7 @@ async function approveUpgrade(node: DeviceNode) {
                 type="button"
                 class="wb-ghost-btn"
                 :disabled="busy"
-                @click="requestUpgrade(item.node)"
+                @click.stop="requestUpgrade(item.node)"
               >
                 {{ t('devices.upgrade') }}
               </button>
@@ -782,18 +849,18 @@ async function approveUpgrade(node: DeviceNode) {
                 class="wb-ghost-btn"
                 data-tone="brand"
                 :disabled="busy"
-                @click="approveUpgrade(item.node)"
+                @click.stop="approveUpgrade(item.node)"
               >
                 {{ t('common.approve') }}
               </button>
             </div>
             <button
-              v-if="canPair && item.enrollment && item.enrollment.status === 'approved' && !item.enrollment.configurationManaged"
+              v-if="canRevoke(item.enrollment)"
               type="button"
               class="wb-ghost-btn"
               data-tone="err"
               :disabled="busy"
-              @click="decide(item.enrollment, 'revoke')"
+              @click.stop="decide(item.enrollment, 'revoke')"
             >
               {{ t('devices.revoke') }}
             </button>
@@ -801,6 +868,28 @@ async function approveUpgrade(node: DeviceNode) {
         </article>
       </div>
     </section>
+
+    <DeviceDetailDrawer
+      v-if="selectedDevice"
+      :key="selectedDevice.deviceId"
+      :name="selectedDevice.name"
+      :device-id="selectedDevice.deviceId"
+      :platform="platformLabels[selectedDevice.platform] ?? selectedDevice.platform"
+      :transport="t(transportLabelKey(selectedDevice.transport))"
+      :online="selectedDevice.online"
+      :node="selectedDevice.node"
+      :enrollment="selectedEnrollment"
+      :can-read-inventory="identity?.role === 'owner'"
+      :can-transfer="selectedCanTransfer"
+      :can-revoke="selectedCanRevoke"
+      :pet-state="selectedPetEnabled ? 'enabled' : selectedPetEnabled === false ? 'disabled' : undefined"
+      :loading="nodeLoading || enrollmentLoading"
+      :revoking="busy"
+      :error="actionError ?? nodeError ?? enrollmentError"
+      @close="closeDeviceDetail"
+      @refresh="refreshDeviceDetail"
+      @revoke="selectedEnrollment && decide(selectedEnrollment, 'revoke')"
+    />
 
     <details v-if="historicalEnrollments.length" class="device-history domain-details" data-testid="enrollment-history">
       <summary>{{ t('devices.enrollmentHistory', { count: historicalEnrollments.length }) }}</summary>
@@ -968,6 +1057,27 @@ async function approveUpgrade(node: DeviceNode) {
 </template>
 
 <style scoped>
+.device-tile { position: relative; }
+.device-tile-name { min-width: 0; }
+.device-open-details {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+.device-open-details::after { position: absolute; inset: 0; content: ''; border-radius: var(--sh-radius-md); }
+.device-open-details svg { flex: none; color: var(--sh-text-3); }
+.device-open-details:focus-visible { outline: none; }
+.device-open-details:focus-visible::after { outline: 2px solid var(--sh-brand); outline-offset: 2px; }
+.device-tile .wb-tile-foot button { position: relative; z-index: 1; }
 .device-total {
   font-size: 12px;
 }

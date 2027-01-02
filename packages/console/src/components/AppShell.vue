@@ -6,6 +6,7 @@ import { ArrowUpRight, ImagePlus, Check, ChevronDown, ChevronRight, Command, Key
   LockKeyhole, LogOut, Menu, MessageSquare, MessagesSquare, Moon, MoreHorizontal, Monitor, PanelLeft,
   Search, Settings, ShieldCheck, Sparkles, Sun, Zap } from 'lucide-vue-next'
 import { api, authState, clearToken } from '../lib/api'
+import { consoleSession } from '../lib/consoleSession'
 import { confirmAction } from '../lib/confirmDialog'
 import { useOpsResource } from '../lib/operations'
 import {
@@ -20,6 +21,8 @@ import WorkflowDraftDialog from '../domains/tasks/workflow/WorkflowDraftDialog.v
 import PlatformToolDialog from './PlatformToolDialog.vue'
 import ConsoleSidebar from './ConsoleSidebar.vue'
 import HesperaMark from './HesperaMark.vue'
+import RecentVisits from './RecentVisits.vue'
+import { recentVisitAllowed, useRecentVisits, type RecentVisit } from './recentVisits'
 import { visibleNavigationSections, settingsLink, type PluginPage } from '../lib/shellNavigation'
 import { post, publicError, useDomainResource } from '../domains/resource'
 import { usePluginLabels } from '../lib/pluginLabels'
@@ -86,6 +89,23 @@ const shortcuts = computed(() => {
 })
 const active = computed(() => shortcuts.value.find(item => (route.query.view && item.path === route.path + '?view=' + route.query.view) || item.path === route.fullPath)
   ?? shortcuts.value.find(item => item.path === (route.path === '/' && !compatible ? '/overview' : route.path)))
+const legacyVisits = new Set<RecentVisit>(['/overview', '/workspace', '/tasks', '/sessions', '/devices', '/settings', '/models', '/plugins', '/channels'])
+const visitSession = computed(() => {
+  const state = authState.value
+  if (state?.identity) return consoleSession().key || undefined
+  if (state?.username || state?.tokenWorks) return JSON.stringify([state.username, state.via])
+})
+const visitAccess = computed(() => {
+  const legacy = workspace.mode.value === 'legacy'
+  const unavailable = !!workspace.error.value
+  const operations = new Set(unavailable ? [] : workspace.data.value?.capabilities
+    .filter(item => item.status === 'available').map(item => item.operation))
+  const canSeeMembers = showMembers.value === true
+  return (visit: RecentVisit) => legacy && !unavailable
+    ? legacyVisits.has(visit)
+    : !!operations.size && (visit === '/members' ? canSeeMembers : recentVisitAllowed(visit, operation => operations.has(operation)))
+})
+const recentVisits = useRecentVisits(router, visitSession, visitAccess)
 const popup = ref<'permission' | 'options'>()
 const tools = ref<HTMLElement>()
 const modes = [
@@ -210,6 +230,7 @@ async function logout() {
   if (!(await confirmLeave())) return
   try {
     await api('/api/auth/logout', { method: 'POST' })
+    recentVisits.clear()
     clearToken()
     emit('logout')
   } catch (e) {
@@ -233,6 +254,7 @@ async function changePassword() {
     oldPassword.value = ''
     newPassword.value = ''
     message.success(t('shell.signInAgain'))
+    recentVisits.clear()
     clearToken()
     emit('logout')
   } catch (e) {
@@ -286,6 +308,7 @@ onBeforeUnmount(() => {
       <header class="workspace-topbar">
         <NButton quaternary circle class="mobile-menu-button" :aria-label="t('shell.menu')" @click="menuOpen=true"><Menu :size="20"/></NButton>
         <div class="breadcrumbs"><span>Hespera</span><ChevronRight :size="14"/><strong>{{active?.label}}</strong></div>
+        <RecentVisits :visits="recentVisits.visits.value" :current="recentVisits.current()" @close="recentVisits.close" />
         <div ref="tools" class="topbar-tools">
           <button v-if="policy" type="button" class="top-action mode-button" :data-mode="currentMode.id" :aria-expanded="popup === 'permission'"
             :aria-label="t('workbench.permissions')" @click="togglePopup('permission')">
@@ -422,6 +445,7 @@ onBeforeUnmount(() => {
 [data-compact] .brand-label { display:none; }
 [data-compact] .sidebar-footer .nav-item { justify-content:center; padding:6px 0; }
 .workspace-content { min-width:0; }
+.breadcrumbs { flex:0 1 auto; max-width:32%; }
 .insecure-http-banner { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:8px 16px; background:var(--sh-warn-soft); color:var(--sh-text); border-bottom:1px solid var(--sh-warn); font-size:12px; }
 .insecure-http-banner a { color:var(--sh-warn); font-weight:650; text-decoration:underline; white-space:nowrap; }
 .search-results button.is-selected { background:var(--sh-brand-soft); outline:1px solid var(--sh-brand-border); }
@@ -442,5 +466,11 @@ onBeforeUnmount(() => {
 .permission-row { align-items:flex-start; font-size:13px; }
 .permission-row > span { flex:1; }
 .popover-error { padding:0 8px; font-size:12px; }
-@media (max-width:640px) { .breadcrumbs { display:none; } .topbar-tools { margin-left:auto; } .top-action:not(.mode-button) span { display:none; } }
+@media (max-width:768px) { .breadcrumbs { max-width:none; } }
+@media (max-width:640px) {
+  .topbar-tools { margin-inline-start:auto; gap:3px; }
+  .top-action { justify-content:center; min-width:32px; padding-inline:5px; }
+  .top-action:not(.mode-button) span { display:none; }
+}
+@media (max-width:360px) { .mode-button > :is(span, svg:last-child) { display:none; } }
 </style>
