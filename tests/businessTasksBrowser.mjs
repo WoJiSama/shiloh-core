@@ -131,22 +131,25 @@ try {
     .some(item => item.innerText === 'Member management'))
   await button('Task roles', 'nav[aria-label="Member management"]')
   await page.waitForFunction(() => [...document.querySelectorAll('h2')].some(item => item.innerText === 'Task roles'))
-  await button('Create task role', 'article')
-  const name = 'article form input.domain-input'
+  const createControls = 'main .wb-section-head'
+  const editor = 'main .wb-drawer[role="dialog"] form'
+  await button('Create task role', createControls)
+  const name = editor + ' input.domain-input'
   await page.waitForSelector(name, { visible: true })
   await page.type(name, 'Invoice reviewer')
   await page.click('input[value="tasks.read.all"]')
   await page.click('input[value="tasks.approve"]')
-  const savedRole = await submit('/api/platform/roles', () => button('Save', 'article form'))
+  const savedRole = await submit('/api/platform/roles', () => button('Save', editor))
   assert.deepEqual(savedRole.data.role.permissions, ['tasks.read.all', 'tasks.approve'])
-  await page.waitForFunction(() => [...document.querySelectorAll('li strong')].some(item => item.innerText === 'Invoice reviewer'))
+  await page.waitForFunction(() => [...document.querySelectorAll('main .wb-table tbody td strong')]
+    .some(item => item.innerText === 'Invoice reviewer'))
   await button('External clients', 'nav[aria-label="Member management"]')
   await page.waitForFunction(() => [...document.querySelectorAll('h2')].some(item => item.innerText === 'External clients'))
   assert.deepEqual(await page.evaluate(scanVisibleDom, jargonPattern), [])
-  await button('Create client', 'article')
+  await button('Create client', createControls)
   await page.waitForSelector(name, { visible: true })
   await page.type(name, 'Test intake')
-  const issued = await submit('/api/platform/external-clients', () => button('Save', 'article form'))
+  const issued = await submit('/api/platform/external-clients', () => button('Save', editor))
   assert.deepEqual(issued.data.client.permissions, ['tasks.submit'])
   const secretInput = 'article input[readonly]'
   await page.waitForSelector(secretInput, { visible: true })
