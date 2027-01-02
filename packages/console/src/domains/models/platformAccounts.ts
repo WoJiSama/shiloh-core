@@ -4,20 +4,86 @@ export const accountPoolTag = 'platform-accounts'
 export const knownModelSlots = [
   'model',
   'developmentModel',
-  'textTriggerModel',
   'vision',
+  'textTriggerModel',
+  'tools.images.generation',
+  'tools.images.edit',
+  'tools.search',
+  'semanticMemory.embedding',
+  'semanticMemory.rerank',
   'personMemoryExtraction',
   'midtermSummary',
   'groupMemoryExtraction',
-  'tools.search',
-  'tools.images.generation',
-  'tools.images.edit',
-  'semanticMemory.embedding',
-  'semanticMemory.rerank',
 ] as const
 export type KnownModelSlot = (typeof knownModelSlots)[number]
 
-export type ChannelCategoryId = 'chat' | 'images' | 'memory' | 'search' | 'other'
+export type ChannelCategoryId = 'chat' | 'images' | 'search' | 'memory' | 'other'
+export type SlotCategoryId = Exclude<ChannelCategoryId, 'other'>
+
+export interface ModelSlotSpec {
+  readonly id: KnownModelSlot
+  readonly category: SlotCategoryId
+  readonly required: boolean
+  readonly fallbackTo?: KnownModelSlot
+  readonly defaultProvider: 'openai' | 'images'
+  readonly supportsMultiple: boolean
+  readonly endpointSuffix?: '/embeddings' | '/rerank'
+  readonly envSample: string
+}
+
+export const modelSlotCatalog: readonly ModelSlotSpec[] = [
+  { id: 'model', category: 'chat', required: true, defaultProvider: 'openai', supportsMultiple: true, envSample: 'SHILOH_MODEL_MAIN' },
+  { id: 'developmentModel', category: 'chat', required: false, fallbackTo: 'model', defaultProvider: 'openai', supportsMultiple: true, envSample: 'SHILOH_MODEL_DEV' },
+  { id: 'vision', category: 'chat', required: false, defaultProvider: 'openai', supportsMultiple: true, envSample: 'SHILOH_MODEL_VISION' },
+  { id: 'textTriggerModel', category: 'chat', required: false, fallbackTo: 'model', defaultProvider: 'openai', supportsMultiple: true, envSample: 'SHILOH_MODEL_TRIGGER' },
+  { id: 'tools.images.generation', category: 'images', required: false, defaultProvider: 'images', supportsMultiple: true, envSample: 'SHILOH_MODEL_IMAGE_GEN' },
+  { id: 'tools.images.edit', category: 'images', required: false, defaultProvider: 'images', supportsMultiple: true, envSample: 'SHILOH_MODEL_IMAGE_EDIT' },
+  { id: 'tools.search', category: 'search', required: false, defaultProvider: 'openai', supportsMultiple: false, envSample: 'SHILOH_MODEL_SEARCH' },
+  { id: 'semanticMemory.embedding', category: 'memory', required: false, defaultProvider: 'openai', supportsMultiple: false, endpointSuffix: '/embeddings', envSample: 'SHILOH_MODEL_EMBEDDING' },
+  { id: 'semanticMemory.rerank', category: 'memory', required: false, defaultProvider: 'openai', supportsMultiple: false, endpointSuffix: '/rerank', envSample: 'SHILOH_MODEL_RERANK' },
+  { id: 'personMemoryExtraction', category: 'memory', required: false, defaultProvider: 'openai', supportsMultiple: true, envSample: 'SHILOH_MODEL_PERSON_MEM' },
+  { id: 'midtermSummary', category: 'memory', required: false, defaultProvider: 'openai', supportsMultiple: true, envSample: 'SHILOH_MODEL_SUMMARY' },
+  { id: 'groupMemoryExtraction', category: 'memory', required: false, defaultProvider: 'openai', supportsMultiple: true, envSample: 'SHILOH_MODEL_GROUP_MEM' },
+]
+
+export function parseEndpointRef(ref: string): { slot: KnownModelSlot | string; index: number } | undefined {
+  const match = /^config:(.+):(\d+)$/u.exec(ref)
+  if (!match) return undefined
+  return { slot: match[1]!, index: Number(match[2]!) }
+}
+
+export function slotConfigSnippet(spec: ModelSlotSpec): string {
+  const baseUrl = `https://api.example.com/v1${spec.endpointSuffix ?? ''}`
+  if (spec.id === 'tools.images.generation' || spec.id === 'tools.images.edit') {
+    const key = spec.id === 'tools.images.generation' ? 'generation' : 'edit'
+    return JSON.stringify({
+      tools: {
+        images: {
+          [key]: [{ protocol: 'images', baseUrl, model: 'your-image-model', apiKeyEnv: spec.envSample }],
+        },
+      },
+    }, null, 2)
+  }
+  if (spec.id === 'tools.search') {
+    return JSON.stringify({
+      tools: {
+        search: { baseUrl, name: 'your-search-model', apiKeyEnv: spec.envSample, webSearch: 'auto' },
+      },
+    }, null, 2)
+  }
+  if (spec.id === 'semanticMemory.embedding' || spec.id === 'semanticMemory.rerank') {
+    const key = spec.id === 'semanticMemory.embedding' ? 'embedding' : 'rerank'
+    return JSON.stringify({
+      semanticMemory: {
+        enabled: true,
+        [key]: { baseUrl, name: `your-${key}-model`, apiKeyEnv: spec.envSample },
+      },
+    }, null, 2)
+  }
+  return JSON.stringify({
+    [spec.id]: { baseUrl, name: 'your-model-name', apiKeyEnv: spec.envSample },
+  }, null, 2)
+}
 
 export interface ChannelPresentation {
   category: ChannelCategoryId

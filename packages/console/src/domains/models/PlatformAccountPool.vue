@@ -1,30 +1,53 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
-import { Plus, RefreshCw, SlidersHorizontal, X } from 'lucide-vue-next'
+import {
+  BookOpen,
+  Cpu,
+  Database,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  X,
+} from 'lucide-vue-next'
 import { ApiError } from '../../lib/api'
-import { formatDate, useUiPreferences } from '../../shared-ui'
+import { formatDate, RawContent, useUiPreferences } from '../../shared-ui'
 import { post, publicError, useDomainResource } from '../resource'
 import {
   accountPoolPath,
   accountPoolTag,
   aliasText,
   describeApiChannel,
+  modelSlotCatalog,
+  parseEndpointRef,
   readAliases,
+  slotConfigSnippet,
   type AccountChannel,
   type AccountKey,
   type AccountPoolSnapshot,
   type ChannelCategoryId,
   type KnownModelSlot,
+  type ModelSlotSpec,
+  type SlotCategoryId,
 } from './platformAccounts'
 import PlatformPrivateModels from './PlatformPrivateModels.vue'
 
 const { locale, t } = useUiPreferences()
 const { data, loading, error, refresh } = useDomainResource<AccountPoolSnapshot>(accountPoolPath, accountPoolTag)
+
 const copy = {
   'zh-CN': {
     addChannel: '添加渠道',
+    addChannelFor: '为「{slot}」添加渠道',
+    addBackup: '添加备用',
+    bindNow: '立即绑定渠道',
+    setupGuide: '配置指引',
+    usePrivateInstead: '改用私有模型',
     addKey: '添加凭据',
     channelId: '渠道标识',
+    channelIdPlaceholder: '例如：image-gen-backup',
     provider: '服务商',
     endpoint: '已配置的服务地址标识',
     choose: '选择已配置的服务',
@@ -67,16 +90,19 @@ const copy = {
     banned: '账号被封禁',
     rate_limited: '请求受限',
     unavailable: '服务暂不可用',
-    filterAll: '全部',
-    searchPlaceholder: '搜索用途、模型名或别名…',
+    filterAll: '全部分类',
+    statusAll: '全部槽位',
+    statusConfigured: '已配置',
+    statusUnconfigured: '未配置',
+    searchPlaceholder: '搜索能力槽位、模型名或别称…',
     categoryChat: '对话与推理',
     categoryImages: '生图与改图',
     categoryMemory: '记忆与检索',
     categorySearch: '联网搜索',
-    categoryOther: '其他渠道',
+    categoryOther: '其他自定义渠道',
     providerOpenai: '文本模型',
     providerImages: '图像模型',
-    noCategoryMatch: '当前筛选条件下暂无渠道。',
+    noCategoryMatch: '当前筛选条件下暂无匹配的模型槽位或渠道。',
     showAllCategories: '重置筛选',
     techId: '渠道 ID',
     routePrimary: '主力',
@@ -90,8 +116,10 @@ const copy = {
     keysSummary: '{ok}/{total} 可用',
     noKeys: '未配置密钥',
     drawerKeysTitle: '关联密钥',
-    drawerHint: '点击行内配置或任意渠道查看详情与密钥状态。',
     kpiActiveChannels: '启用渠道',
+    kpiSlotCoverage: '能力覆盖',
+    kpiSlotCoverageSub: '{channels} 个渠道启用 · {missing} 项未配置',
+    kpiSlotCoverageAll: '{channels} 个渠道启用 · 全部能力已配置',
     kpiHealthyKeys: '健康密钥',
     kpiResetAt: '额度重置',
     tabChannels: '共享渠道',
@@ -99,11 +127,36 @@ const copy = {
     tabCli: 'CLI 渠道',
     tabUsage: '用量记录',
     closeDrawer: '关闭',
+    slotReady: '已就绪',
+    slotAttention: '需检查',
+    slotDisabled: '已停用',
+    slotUnconfigured: '未配置',
+    slotRequired: '核心必配',
+    slotOptional: '可选',
+    slotFallbackChat: '未配回退主对话',
+    slotChannelCount: '{count} 个渠道',
+    slotGroupProgress: '已配置 {done} / {total}',
+    endpointItemLabel: '{slot} · 端点 #{n}',
+    guideTitle: '能力槽位配置指引',
+    guideStatusTitle: '当前状态',
+    guideStatusMissing: '宿主机配置中尚未定义此能力槽位的端点。',
+    guideStatusFallback: '当前未单独配置时，系统会自动沿用「主对话模型」，不影响基本使用；如需降本或提速可再单独配置。',
+    guideStatusRequired: '这是对话与工作台的核心必需模型，需先在宿主机完成配置（或使用个人私有模型）。',
+    guideRecommend: '选型建议',
+    guideConfigTitle: '宿主机配置示例',
+    guideConfigHint: '在宿主机配置（agent-config）中加入下方槽位配置并在环境变量中提供对应 API Key，重启服务后即可在此处管理路由、主备切换与密钥探测。',
+    recommendPrefix: '推荐：',
   },
   en: {
     addChannel: 'Add channel',
+    addChannelFor: 'Add channel for “{slot}”',
+    addBackup: 'Add backup',
+    bindNow: 'Bind channel',
+    setupGuide: 'Setup guide',
+    usePrivateInstead: 'Use private model',
     addKey: 'Add credential',
     channelId: 'Channel ID',
+    channelIdPlaceholder: 'e.g. image-gen-backup',
     provider: 'Provider',
     endpoint: 'Configured endpoint ID',
     choose: 'Choose a configured service',
@@ -146,16 +199,19 @@ const copy = {
     banned: 'Account banned',
     rate_limited: 'Rate limited',
     unavailable: 'Service unavailable',
-    filterAll: 'All',
-    searchPlaceholder: 'Search purpose, model, or alias…',
+    filterAll: 'All categories',
+    statusAll: 'All slots',
+    statusConfigured: 'Configured',
+    statusUnconfigured: 'Unconfigured',
+    searchPlaceholder: 'Search capability slot, model, or alias…',
     categoryChat: 'Chat & reasoning',
     categoryImages: 'Image tools',
     categoryMemory: 'Memory & retrieval',
     categorySearch: 'Web search',
-    categoryOther: 'Other',
+    categoryOther: 'Other custom channels',
     providerOpenai: 'Text API',
     providerImages: 'Image API',
-    noCategoryMatch: 'No channels match the current filters.',
+    noCategoryMatch: 'No model slots or channels match the current filters.',
     showAllCategories: 'Reset filters',
     techId: 'Channel ID',
     routePrimary: 'Primary',
@@ -169,8 +225,10 @@ const copy = {
     keysSummary: '{ok}/{total} ready',
     noKeys: 'No keys',
     drawerKeysTitle: 'Credentials',
-    drawerHint: 'Select any channel to inspect keys, run probes, or adjust routing.',
     kpiActiveChannels: 'Enabled channels',
+    kpiSlotCoverage: 'Slot coverage',
+    kpiSlotCoverageSub: '{channels} enabled channels · {missing} unconfigured',
+    kpiSlotCoverageAll: '{channels} enabled channels · all slots configured',
     kpiHealthyKeys: 'Ready keys',
     kpiResetAt: 'Budget reset',
     tabChannels: 'Shared channels',
@@ -178,42 +236,163 @@ const copy = {
     tabCli: 'CLI channels',
     tabUsage: 'Usage',
     closeDrawer: 'Close',
+    slotReady: 'Ready',
+    slotAttention: 'Needs check',
+    slotDisabled: 'Disabled',
+    slotUnconfigured: 'Not configured',
+    slotRequired: 'Required',
+    slotOptional: 'Optional',
+    slotFallbackChat: 'Falls back to Primary chat',
+    slotChannelCount: '{count} channels',
+    slotGroupProgress: '{done} / {total} configured',
+    endpointItemLabel: '{slot} · Endpoint #{n}',
+    guideTitle: 'Slot setup guide',
+    guideStatusTitle: 'Current status',
+    guideStatusMissing: 'No host endpoint is configured for this capability slot yet.',
+    guideStatusFallback: 'When left unconfigured, requests automatically fall back to Primary chat. Configure a dedicated model anytime to lower latency or cost.',
+    guideStatusRequired: 'This is the core model required for chat and workbench tasks. Configure it on the host or add a private model.',
+    guideRecommend: 'Recommendation',
+    guideConfigTitle: 'Host configuration example',
+    guideConfigHint: 'Add the slot below to the host configuration (agent-config) with its API key environment variable, then restart the service to manage routing and keys here.',
+    recommendPrefix: 'Recommended: ',
   },
 } as const
 
-const slotNames: Record<'zh-CN' | 'en', Record<KnownModelSlot, string>> = {
+interface SlotCopyEntry {
+  name: string
+  purpose: string
+  tier: string
+}
+
+const slotCopy: Record<'zh-CN' | 'en', Record<KnownModelSlot, SlotCopyEntry>> = {
   'zh-CN': {
-    model: '主对话模型',
-    developmentModel: '代码与开发模型',
-    textTriggerModel: '轻触发判定模型',
-    vision: '识图理解模型',
-    personMemoryExtraction: '个人记忆提取',
-    midtermSummary: '中期记忆摘要',
-    groupMemoryExtraction: '群聊记忆提取',
-    'tools.search': '联网搜索模型',
-    'tools.images.generation': '文生图',
-    'tools.images.edit': '图片编辑',
-    'semanticMemory.embedding': '记忆向量化',
-    'semanticMemory.rerank': '记忆重排',
+    model: {
+      name: '主对话模型',
+      purpose: '处理日常对话、多轮推理与工具调用的核心模型。',
+      tier: '中文表达自然、工具调用稳定的强模型',
+    },
+    developmentModel: {
+      name: '代码与开发模型',
+      purpose: '负责代码修改、问题排查与工程类任务。',
+      tier: '擅长多文件代码理解与修改的强编程模型',
+    },
+    vision: {
+      name: '识图理解模型',
+      purpose: '识别聊天图片中的画面与文字内容。',
+      tier: '支持视觉输入、中文文字识别准确的中档模型',
+    },
+    textTriggerModel: {
+      name: '群聊预判模型',
+      purpose: '快速判断群聊中是否需要接话或响应唤醒。',
+      tier: '低延迟、能稳定输出简短 JSON 的轻量模型',
+    },
+    'tools.images.generation': {
+      name: '文生图',
+      purpose: '根据文字提示词生成图片，支持多渠道主备切换。',
+      tier: '图像生成 API（如 GPT Image / Grok Image）',
+    },
+    'tools.images.edit': {
+      name: '图片编辑',
+      purpose: '按文字指令修改或重绘已有图片，支持多渠道主备。',
+      tier: '图像编辑 API',
+    },
+    'tools.search': {
+      name: '联网搜索模型',
+      purpose: '联网检索实时公开资料并给出可核对来源。',
+      tier: '支持联网搜索能力的对话模型',
+    },
+    'semanticMemory.embedding': {
+      name: '记忆向量化',
+      purpose: '将记忆与查询转为向量，实现按语义召回历史记忆。',
+      tier: '文本向量接口（需以 /embeddings 结尾）',
+    },
+    'semanticMemory.rerank': {
+      name: '记忆重排',
+      purpose: '对向量召回的候选记忆按相关性进行二次排序。',
+      tier: '重排接口（需以 /rerank 结尾，依赖向量化）',
+    },
+    personMemoryExtraction: {
+      name: '个人记忆提取',
+      purpose: '从对话中提炼人物称呼、偏好与长期事实。',
+      tier: '忠实提取原话并稳定输出 JSON 的中档模型',
+    },
+    midtermSummary: {
+      name: '中期记忆摘要',
+      purpose: '把近期多轮消息压缩成摘要，供后续对话衔接。',
+      tier: '擅长中文摘要的低成本轻量模型',
+    },
+    groupMemoryExtraction: {
+      name: '群聊记忆提取',
+      purpose: '从群聊中整理长期共识与成员明确约定。',
+      tier: '能区分共识与闲聊的中档文本模型',
+    },
   },
   en: {
-    model: 'Primary chat',
-    developmentModel: 'Coding & dev',
-    textTriggerModel: 'Trigger classifier',
-    vision: 'Vision',
-    personMemoryExtraction: 'Personal memory extraction',
-    midtermSummary: 'Mid-term summary',
-    groupMemoryExtraction: 'Group memory extraction',
-    'tools.search': 'Web search',
-    'tools.images.generation': 'Image generation',
-    'tools.images.edit': 'Image editing',
-    'semanticMemory.embedding': 'Memory embedding',
-    'semanticMemory.rerank': 'Memory rerank',
+    model: {
+      name: 'Primary chat',
+      purpose: 'Core model for conversation, multi-turn reasoning, and tool calls.',
+      tier: 'Capable general model with reliable tool calling',
+    },
+    developmentModel: {
+      name: 'Coding & dev',
+      purpose: 'Handles code edits, debugging, and engineering workflows.',
+      tier: 'Strong coding model good at multi-file edits',
+    },
+    vision: {
+      name: 'Vision',
+      purpose: 'Describes images and reads text from screenshots.',
+      tier: 'Vision-capable model with accurate OCR',
+    },
+    textTriggerModel: {
+      name: 'Trigger classifier',
+      purpose: 'Quickly decides whether to reply or stay silent in group chats.',
+      tier: 'Low-latency lightweight model with reliable JSON output',
+    },
+    'tools.images.generation': {
+      name: 'Image generation',
+      purpose: 'Generates images from text prompts with primary/backup failover.',
+      tier: 'Image generation API',
+    },
+    'tools.images.edit': {
+      name: 'Image editing',
+      purpose: 'Edits existing images from instructions with failover.',
+      tier: 'Image editing API',
+    },
+    'tools.search': {
+      name: 'Web search',
+      purpose: 'Searches live public sources and returns verifiable citations.',
+      tier: 'Search-enabled chat model',
+    },
+    'semanticMemory.embedding': {
+      name: 'Memory embedding',
+      purpose: 'Embeds memories and queries for semantic recall.',
+      tier: 'Embedding API ending with /embeddings',
+    },
+    'semanticMemory.rerank': {
+      name: 'Memory rerank',
+      purpose: 'Re-ranks semantic search candidates by relevance.',
+      tier: 'Rerank API ending with /rerank (needs embedding)',
+    },
+    personMemoryExtraction: {
+      name: 'Personal memory extraction',
+      purpose: 'Extracts user preferences, names, and long-term facts.',
+      tier: 'Mid-tier model with reliable structured JSON output',
+    },
+    midtermSummary: {
+      name: 'Mid-term summary',
+      purpose: 'Compresses recent turns into rolling context summaries.',
+      tier: 'Low-cost lightweight summarization model',
+    },
+    groupMemoryExtraction: {
+      name: 'Group memory extraction',
+      purpose: 'Captures group consensus and explicit commitments.',
+      tier: 'Mid-tier text model',
+    },
   },
 }
 
 const labels = computed(() => locale.value === 'zh-CN' ? copy['zh-CN'] : copy.en)
-const currentSlots = computed(() => locale.value === 'zh-CN' ? slotNames['zh-CN'] : slotNames.en)
+const currentSlots = computed(() => locale.value === 'zh-CN' ? slotCopy['zh-CN'] : slotCopy.en)
 const budgetLabels = computed(() => locale.value === 'zh-CN' ? {
   title: '每日模型调用额度',
   reset: '重置时间',
@@ -239,11 +418,16 @@ const budgetLabels = computed(() => locale.value === 'zh-CN' ? {
 })
 
 type PoolTab = 'channels' | 'private' | 'cli' | 'usage'
+type SlotStatusFilter = 'all' | 'configured' | 'unconfigured'
 const activeTab = ref<PoolTab>('channels')
-const categoryOrder: readonly ChannelCategoryId[] = ['chat', 'images', 'memory', 'search', 'other']
+const slotCategoryOrder: readonly SlotCategoryId[] = ['chat', 'images', 'search', 'memory']
+const categoryOrder: readonly ChannelCategoryId[] = ['chat', 'images', 'search', 'memory', 'other']
 const categoryFilter = ref<'all' | ChannelCategoryId>('all')
+const statusFilter = ref<SlotStatusFilter>('all')
 const searchText = ref('')
 const inspectedChannelId = ref('')
+const guidedSlotId = ref<KnownModelSlot | ''>('')
+const addingForSlot = ref<KnownModelSlot | ''>('')
 
 function categoryLabel(id: ChannelCategoryId) {
   if (id === 'chat') return labels.value.categoryChat
@@ -253,6 +437,14 @@ function categoryLabel(id: ChannelCategoryId) {
   return labels.value.categoryOther
 }
 
+function categoryIcon(id: ChannelCategoryId) {
+  if (id === 'chat') return Cpu
+  if (id === 'images') return ImageIcon
+  if (id === 'search') return Globe
+  if (id === 'memory') return Database
+  return Layers
+}
+
 function providerLabel(provider: string) {
   if (provider === 'openai') return labels.value.providerOpenai
   if (provider === 'images') return labels.value.providerImages
@@ -260,20 +452,24 @@ function providerLabel(provider: string) {
 }
 
 function formatEndpointOption(ref: string) {
-  const match = /^config:(.+):(\d+)$/u.exec(ref)
-  if (!match) return ref
-  const [, slot, index] = match
-  const known = Object.hasOwn(currentSlots.value, slot) ? currentSlots.value[slot as KnownModelSlot] : slot
-  return Number(index) > 0 ? `${known} #${Number(index) + 1} (${ref})` : `${known} (${ref})`
+  const parsed = parseEndpointRef(ref)
+  if (!parsed) return ref
+  const slotName = Object.hasOwn(currentSlots.value, parsed.slot)
+    ? currentSlots.value[parsed.slot as KnownModelSlot].name
+    : parsed.slot
+  return labels.value.endpointItemLabel
+    .replace('{slot}', slotName)
+    .replace('{n}', String(parsed.index + 1))
 }
 
 function formatChannelMeta(channel: Extract<AccountChannel, { track: 'api' }>) {
   const info = describeApiChannel(channel)
-  const slotTitle = info.primarySlot ? currentSlots.value[info.primarySlot] : undefined
+  const slotTitle = info.primarySlot ? currentSlots.value[info.primarySlot].name : undefined
   const modelName = info.primaryModel
   const title = slotTitle && modelName
     ? `${slotTitle} · ${modelName}`
     : slotTitle || modelName || `${providerLabel(channel.provider)} · ${channel.channelId}`
+  const displayName = modelName || channel.channelId
   const subtitleParts: string[] = []
   if (data.value?.canManagePublic && info.extraAliases.length) {
     const sep = locale.value === 'zh-CN' ? '、' : ', '
@@ -289,6 +485,7 @@ function formatChannelMeta(channel: Extract<AccountChannel, { track: 'api' }>) {
   return {
     ...info,
     title,
+    displayName,
     slotTitle,
     subtitle: subtitleParts.join(' · '),
     routeRole,
@@ -324,7 +521,6 @@ const apiChannels = computed(() => {
     .map((channel) => ({ channel, meta: formatChannelMeta(channel), keys: keysFor(channel) }))
     .sort((a, b) =>
       categoryOrder.indexOf(a.meta.category) - categoryOrder.indexOf(b.meta.category) ||
-      (a.meta.slotTitle ?? '').localeCompare(b.meta.slotTitle ?? '') ||
       a.channel.priority - b.channel.priority ||
       a.meta.primaryModel.localeCompare(b.meta.primaryModel)
     )
@@ -334,24 +530,123 @@ const cliChannels = computed(() =>
   (data.value?.channels ?? []).filter((item): item is Extract<AccountChannel, { track: 'cli' }> => item.track === 'cli')
 )
 
-const apiCategories = computed(() => {
-  const counts = new Map<ChannelCategoryId, number>()
-  for (const item of apiChannels.value) {
-    counts.set(item.meta.category, (counts.get(item.meta.category) ?? 0) + 1)
+const endpointGroups = computed(() => {
+  const refs = data.value?.endpointRefs ?? []
+  const grouped = new Map<ChannelCategoryId, string[]>()
+  for (const refItem of refs) {
+    const parsed = parseEndpointRef(refItem)
+    const spec = parsed ? modelSlotCatalog.find((item) => item.id === parsed.slot) : undefined
+    const cat: ChannelCategoryId = spec?.category ?? 'other'
+    const bucket = grouped.get(cat) ?? []
+    bucket.push(refItem)
+    grouped.set(cat, bucket)
   }
   return categoryOrder
-    .filter((id) => (counts.get(id) ?? 0) > 0)
-    .map((id) => ({ id, label: categoryLabel(id), count: counts.get(id) ?? 0 }))
+    .filter((cat) => (grouped.get(cat)?.length ?? 0) > 0)
+    .map((cat) => ({ id: cat, label: categoryLabel(cat), refs: grouped.get(cat)! }))
 })
 
-const filteredApiChannels = computed(() => {
-  const q = searchText.value.trim().toLowerCase()
-  return apiChannels.value.filter(({ channel, meta }) => {
-    if (categoryFilter.value !== 'all' && meta.category !== categoryFilter.value) return false
-    if (!q) return true
-    return [meta.title, meta.subtitle, channel.channelId, channel.provider, ...Object.keys(channel.aliases), ...Object.values(channel.aliases)]
-      .some((field) => field.toLowerCase().includes(q))
+interface SlotRow {
+  spec: ModelSlotSpec
+  copy: SlotCopyEntry
+  channels: typeof apiChannels.value
+  endpointRefs: string[]
+  status: 'ready' | 'disabled' | 'attention' | 'missing'
+}
+
+const slotRows = computed<SlotRow[]>(() => {
+  const allRefs = data.value?.endpointRefs ?? []
+  const bySlot = new Map<KnownModelSlot, typeof apiChannels.value>()
+  for (const entry of apiChannels.value) {
+    const slot = entry.meta.primarySlot
+    if (!slot) continue
+    const list = bySlot.get(slot) ?? []
+    list.push(entry)
+    bySlot.set(slot, list)
+  }
+  return modelSlotCatalog.map((spec) => {
+    const channels = (bySlot.get(spec.id) ?? []).slice().sort((a, b) => a.channel.priority - b.channel.priority)
+    const endpointRefs = allRefs.filter((refItem) => refItem.startsWith(`config:${spec.id}:`))
+    let status: SlotRow['status'] = 'missing'
+    if (channels.length > 0) {
+      const enabled = channels.filter((c) => c.channel.enabled)
+      if (!enabled.length) {
+        status = 'disabled'
+      } else {
+        const hasActiveKey = enabled.some((c) => c.keys.some((k) => k.state === 'active'))
+        status = hasActiveKey ? 'ready' : 'attention'
+      }
+    }
+    return { spec, copy: currentSlots.value[spec.id], channels, endpointRefs, status }
   })
+})
+
+const customChannels = computed(() =>
+  apiChannels.value.filter((entry) => !entry.meta.primarySlot)
+)
+
+const configuredSlotCount = computed(() => slotRows.value.filter((row) => row.status !== 'missing').length)
+const unconfiguredSlotCount = computed(() => slotRows.value.filter((row) => row.status === 'missing').length)
+
+const categorySummaries = computed(() => {
+  const list = slotCategoryOrder.map((id) => {
+    const rows = slotRows.value.filter((row) => row.spec.category === id)
+    const done = rows.filter((row) => row.status !== 'missing').length
+    return { id: id as ChannelCategoryId, label: categoryLabel(id), done, total: rows.length }
+  })
+  if (customChannels.value.length > 0) {
+    list.push({
+      id: 'other',
+      label: categoryLabel('other'),
+      done: customChannels.value.length,
+      total: customChannels.value.length,
+    })
+  }
+  return list
+})
+
+const visibleSlotGroups = computed(() => {
+  const q = searchText.value.trim().toLowerCase()
+  return slotCategoryOrder
+    .filter((cat) => categoryFilter.value === 'all' || categoryFilter.value === cat)
+    .map((cat) => {
+      const allInCat = slotRows.value.filter((row) => row.spec.category === cat)
+      const doneInCat = allInCat.filter((row) => row.status !== 'missing').length
+      const matched = allInCat.filter((row) => {
+        if (statusFilter.value === 'configured' && row.status === 'missing') return false
+        if (statusFilter.value === 'unconfigured' && row.status !== 'missing') return false
+        if (!q) return true
+        if ([row.spec.id, row.copy.name, row.copy.purpose, row.copy.tier].some((f) => f.toLowerCase().includes(q))) {
+          return true
+        }
+        return row.channels.some(({ channel, meta }) =>
+          [meta.title, meta.subtitle, channel.channelId, channel.provider, ...Object.keys(channel.aliases), ...Object.values(channel.aliases)]
+            .some((f) => f.toLowerCase().includes(q))
+        )
+      })
+      return { id: cat, label: categoryLabel(cat), done: doneInCat, total: allInCat.length, slots: matched }
+    })
+    .filter((group) => group.slots.length > 0)
+})
+
+const visibleCustomChannels = computed(() => {
+  if (statusFilter.value === 'unconfigured') return []
+  if (categoryFilter.value !== 'all' && categoryFilter.value !== 'other') return []
+  const q = searchText.value.trim().toLowerCase()
+  if (!q) return customChannels.value
+  return customChannels.value.filter(({ channel, meta }) =>
+    [meta.title, meta.subtitle, channel.channelId, channel.provider, ...Object.keys(channel.aliases), ...Object.values(channel.aliases)]
+      .some((f) => f.toLowerCase().includes(q))
+  )
+})
+
+const filteredMemberChannels = computed(() => {
+  const q = searchText.value.trim().toLowerCase()
+  if (!q) return apiChannels.value
+  return apiChannels.value.filter(({ channel, meta }) =>
+    [meta.title, meta.subtitle, channel.channelId, channel.provider, ...Object.keys(channel.aliases), ...Object.values(channel.aliases)]
+      .some((f) => f.toLowerCase().includes(q))
+  )
 })
 
 const inspectedEntry = computed(() => {
@@ -362,6 +657,10 @@ const inspectedEntry = computed(() => {
   if (cliHit) return { kind: 'cli' as const, channel: cliHit, keys: [] as AccountKey[] }
   return undefined
 })
+
+const guidedSlot = computed(() =>
+  guidedSlotId.value ? slotRows.value.find((row) => row.spec.id === guidedSlotId.value) : undefined
+)
 
 const enabledChannelCount = computed(() => (data.value?.channels ?? []).filter((item) => item.enabled).length)
 const activeKeyCount = computed(() => (data.value?.keys ?? []).filter((key) => key.state === 'active').length)
@@ -395,7 +694,15 @@ function keyHealthBadge(keys: AccountKey[]) {
   return { text, tone: 'err' as const }
 }
 
+function slotStatusBadge(row: SlotRow) {
+  if (row.status === 'ready') return { text: labels.value.slotReady, tone: 'ok' as const }
+  if (row.status === 'disabled') return { text: labels.value.slotDisabled, tone: undefined }
+  if (row.status === 'attention') return { text: labels.value.slotAttention, tone: 'warn' as const }
+  return { text: labels.value.slotUnconfigured, tone: row.spec.required ? 'warn' as const : undefined }
+}
+
 function openDrawer(channel: AccountChannel) {
+  guidedSlotId.value = ''
   inspectedChannelId.value = channel.channelId
   editing.value = undefined
   newKey.value = undefined
@@ -403,8 +710,16 @@ function openDrawer(channel: AccountChannel) {
   keyInvalid.value = false
 }
 
+function openSlotGuide(slot: KnownModelSlot) {
+  inspectedChannelId.value = ''
+  editing.value = undefined
+  newKey.value = undefined
+  guidedSlotId.value = slot
+}
+
 function closeDrawer() {
   inspectedChannelId.value = ''
+  guidedSlotId.value = ''
   editing.value = undefined
   newKey.value = undefined
   invalid.value = false
@@ -413,8 +728,10 @@ function closeDrawer() {
 
 function begin(channel: AccountChannel) {
   if (!canRoute(channel)) return
+  guidedSlotId.value = ''
   inspectedChannelId.value = channel.channelId
   adding.value = false
+  addingForSlot.value = ''
   newKey.value = undefined
   invalid.value = false
   keyInvalid.value = false
@@ -431,17 +748,61 @@ function create(channelId?: string) {
   invalid.value = false
   keyInvalid.value = false
   editing.value = undefined
+  guidedSlotId.value = ''
   actionError.value = undefined
   success.value = undefined
   if (channelId) {
     inspectedChannelId.value = channelId
     adding.value = false
+    addingForSlot.value = ''
     newKey.value = { channelId, keyId: '', credentialRef: '' }
   } else {
     activeTab.value = 'channels'
     adding.value = true
+    addingForSlot.value = ''
     newKey.value = undefined
   }
+}
+
+function createForSlot(row: SlotRow) {
+  if (!data.value?.canManagePublic) return
+  invalid.value = false
+  keyInvalid.value = false
+  editing.value = undefined
+  guidedSlotId.value = ''
+  inspectedChannelId.value = ''
+  actionError.value = undefined
+  success.value = undefined
+  activeTab.value = 'channels'
+  const nextPriority = row.channels.length ? Math.max(...row.channels.map((c) => c.channel.priority)) + 1 : 0
+  const slug = row.spec.id.replaceAll('.', '-')
+  newChannel.value = {
+    channelId: `${slug}-${nextPriority + 1}`,
+    provider: row.spec.defaultProvider,
+    endpointRef: row.endpointRefs[0] ?? '',
+    priority: nextPriority,
+    weight: 1,
+    enabled: true,
+    aliases: `${row.spec.id} = `,
+  }
+  addingForSlot.value = row.spec.id
+  adding.value = true
+}
+
+function cancelAdding() {
+  adding.value = false
+  addingForSlot.value = ''
+}
+
+function switchToPrivateModels() {
+  closeDrawer()
+  activeTab.value = 'private'
+}
+
+function resetFilters() {
+  categoryFilter.value = 'all'
+  statusFilter.value = 'all'
+  searchText.value = ''
 }
 
 async function act(input: object, done: 'saved' | 'probed') {
@@ -490,6 +851,7 @@ async function addChannel() {
     if (!await act({ action: 'add-channel', ...draft, aliases: readAliases(draft.aliases) }, 'saved')) return
     newChannel.value = blankChannel()
     adding.value = false
+    addingForSlot.value = ''
     await refresh()
   } catch { invalid.value = true }
 }
@@ -570,9 +932,19 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
             </span>
           </div>
           <div class="wb-kpi">
-            <span class="wb-kpi-label">{{ labels.kpiActiveChannels }}</span>
-            <strong class="wb-kpi-value">{{ enabledChannelCount }}</strong>
-            <span class="wb-kpi-sub">{{ labels.api }} {{ apiChannels.length }}</span>
+            <span class="wb-kpi-label">{{ data.canManagePublic ? labels.kpiSlotCoverage : labels.kpiActiveChannels }}</span>
+            <strong v-if="data.canManagePublic" class="wb-kpi-value" :data-tone="unconfiguredSlotCount === 0 ? 'ok' : undefined">
+              {{ configuredSlotCount }} / {{ slotRows.length }}
+            </strong>
+            <strong v-else class="wb-kpi-value">{{ enabledChannelCount }}</strong>
+            <span class="wb-kpi-sub">
+              <template v-if="data.canManagePublic">
+                {{ (unconfiguredSlotCount > 0 ? labels.kpiSlotCoverageSub : labels.kpiSlotCoverageAll)
+                  .replace('{channels}', String(enabledChannelCount))
+                  .replace('{missing}', String(unconfiguredSlotCount)) }}
+              </template>
+              <template v-else>{{ labels.api }} {{ apiChannels.length }}</template>
+            </span>
           </div>
           <div class="wb-kpi">
             <span class="wb-kpi-label">{{ data.canManagePublic ? labels.kpiHealthyKeys : labels.kpiResetAt }}</span>
@@ -629,15 +1001,25 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
       <section v-if="activeTab === 'channels'" class="domain-stack">
         <form v-if="data.canManagePublic && adding" class="sh-card domain-section pool-route" @submit.prevent="addChannel">
           <div class="domain-row domain-split pool-aliases">
-            <h3>{{ labels.addChannel }}</h3>
-            <button class="wb-ghost-btn" type="button" :disabled="busy" @click="adding = false">{{ t('common.cancel') }}</button>
+            <h3>
+              {{ addingForSlot
+                ? labels.addChannelFor.replace('{slot}', currentSlots[addingForSlot].name)
+                : labels.addChannel }}
+            </h3>
+            <button class="wb-ghost-btn" type="button" :disabled="busy" @click="cancelAdding">{{ t('common.cancel') }}</button>
           </div>
-          <label class="domain-field">{{ labels.channelId }}<input v-model.trim="newChannel.channelId" class="domain-input" required /></label>
-          <label class="domain-field">{{ labels.provider }}<input v-model.trim="newChannel.provider" class="domain-input" required /></label>
+          <label class="domain-field">{{ labels.channelId }}
+            <input v-model.trim="newChannel.channelId" class="domain-input" :placeholder="labels.channelIdPlaceholder" required />
+          </label>
+          <label class="domain-field">{{ labels.provider }}
+            <input v-model.trim="newChannel.provider" class="domain-input" required />
+          </label>
           <label class="domain-field pool-aliases">{{ labels.endpoint }}
             <select v-model="newChannel.endpointRef" class="domain-input" required>
               <option disabled value="">{{ data.endpointRefs?.length ? labels.choose : labels.configure }}</option>
-              <option v-for="endpoint in data.endpointRefs" :key="endpoint" :value="endpoint">{{ formatEndpointOption(endpoint) }}</option>
+              <optgroup v-for="group in endpointGroups" :key="group.id" :label="group.label">
+                <option v-for="endpoint in group.refs" :key="endpoint" :value="endpoint">{{ formatEndpointOption(endpoint) }}</option>
+              </optgroup>
             </select>
           </label>
           <label class="domain-field">{{ labels.priority }}<input v-model.number="newChannel.priority" class="domain-input" type="number" min="0" required /></label>
@@ -646,114 +1028,363 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
           <p v-if="invalid" class="domain-error pool-aliases" role="alert">{{ labels.invalid }}</p>
           <div class="domain-actions pool-aliases">
             <button class="domain-button" data-tone="brand" type="submit" :disabled="busy">{{ t('common.save') }}</button>
-            <button class="domain-button" type="button" :disabled="busy" @click="adding = false">{{ t('common.cancel') }}</button>
+            <button class="domain-button" type="button" :disabled="busy" @click="cancelAdding">{{ t('common.cancel') }}</button>
           </div>
         </form>
 
-        <div v-if="apiChannels.length" class="wb-toolbar">
-          <div class="wb-pills" role="group" :aria-label="labels.api">
-            <button
-              type="button"
-              class="wb-pill"
-              :aria-pressed="categoryFilter === 'all'"
-              @click="categoryFilter = 'all'"
-            >
-              <span>{{ labels.filterAll }}</span>
-              <strong class="domain-numeric">{{ apiChannels.length }}</strong>
-            </button>
-            <button
-              v-for="cat in apiCategories"
-              :key="cat.id"
-              type="button"
-              class="wb-pill"
-              :aria-pressed="categoryFilter === cat.id"
-              @click="categoryFilter = categoryFilter === cat.id ? 'all' : cat.id"
-            >
-              <span>{{ cat.label }}</span>
-              <strong class="domain-numeric">{{ cat.count }}</strong>
-            </button>
-          </div>
-          <input
-            v-model="searchText"
-            type="search"
-            class="wb-search"
-            :placeholder="labels.searchPlaceholder"
-            :aria-label="labels.searchPlaceholder"
-          />
-        </div>
+        <!-- Owner View: Capability-Slot-Grouped Matrix -->
+        <template v-if="data.canManagePublic">
+          <div class="pool-filter-bar">
+            <div class="pool-filter-row">
+              <div class="wb-pills" role="group" :aria-label="labels.status">
+                <button
+                  type="button"
+                  class="wb-pill"
+                  :aria-pressed="statusFilter === 'all'"
+                  @click="statusFilter = 'all'"
+                >
+                  <span>{{ labels.statusAll }}</span>
+                  <strong class="domain-numeric">{{ slotRows.length }}</strong>
+                </button>
+                <button
+                  type="button"
+                  class="wb-pill"
+                  :aria-pressed="statusFilter === 'configured'"
+                  @click="statusFilter = statusFilter === 'configured' ? 'all' : 'configured'"
+                >
+                  <span>{{ labels.statusConfigured }}</span>
+                  <strong class="domain-numeric">{{ configuredSlotCount }}</strong>
+                </button>
+                <button
+                  type="button"
+                  class="wb-pill"
+                  :data-tone="unconfiguredSlotCount > 0 ? 'warn' : undefined"
+                  :aria-pressed="statusFilter === 'unconfigured'"
+                  @click="statusFilter = statusFilter === 'unconfigured' ? 'all' : 'unconfigured'"
+                >
+                  <span>{{ labels.statusUnconfigured }}</span>
+                  <strong class="domain-numeric">{{ unconfiguredSlotCount }}</strong>
+                </button>
+              </div>
+              <input
+                v-model="searchText"
+                type="search"
+                class="wb-search"
+                :placeholder="labels.searchPlaceholder"
+                :aria-label="labels.searchPlaceholder"
+              />
+            </div>
 
-        <p v-if="!apiChannels.length" class="domain-empty">{{ t('common.empty') }}</p>
-        <div v-else-if="!filteredApiChannels.length" class="domain-empty-box">
-          <p>{{ labels.noCategoryMatch }}</p>
-          <button type="button" class="domain-button" @click="categoryFilter = 'all'; searchText = ''">{{ labels.showAllCategories }}</button>
-        </div>
-        <div v-else class="wb-table-wrap">
-          <table class="wb-table">
-            <thead>
-              <tr>
-                <th scope="col">{{ labels.colChannel }}</th>
-                <th scope="col">{{ labels.colCategory }}</th>
-                <th scope="col">{{ labels.colRouting }}</th>
-                <th v-if="data.canManagePublic" scope="col">{{ labels.colKeys }}</th>
-                <th scope="col">{{ labels.colStatus }}</th>
-                <th scope="col" class="col-actions">{{ labels.colActions }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="{ channel, meta, keys } in filteredApiChannels"
-                :key="channel.channelId"
-                class="is-clickable"
-                :class="{ 'is-selected': inspectedChannelId === channel.channelId }"
-                data-testid="pool-channel-card"
-                @click="openDrawer(channel)"
+            <div class="wb-pills" role="group" :aria-label="labels.api">
+              <button
+                type="button"
+                class="wb-pill"
+                :aria-pressed="categoryFilter === 'all'"
+                @click="categoryFilter = 'all'"
               >
-                <td>
-                  <span class="wb-cell-title">{{ meta.title }}</span>
-                  <span class="wb-cell-sub">
-                    {{ providerLabel(channel.provider) }}<template v-if="meta.subtitle"> · {{ meta.subtitle }}</template>
-                  </span>
-                </td>
-                <td><span class="domain-badge">{{ categoryLabel(meta.category) }}</span></td>
-                <td>
-                  <span class="domain-badge">{{ meta.routeRole }}</span>
-                  <span class="domain-muted pool-weight"> {{ labels.weight }} {{ channel.weight }}</span>
-                </td>
-                <td v-if="data.canManagePublic">
-                  <span class="domain-badge" :data-tone="keyHealthBadge(keys).tone">
-                    {{ keyHealthBadge(keys).text }}
-                  </span>
-                </td>
-                <td>
-                  <span class="domain-badge" :data-tone="channel.enabled ? 'ok' : undefined">
-                    {{ t(channel.enabled ? 'common.on' : 'common.off') }}
-                  </span>
-                </td>
-                <td class="col-actions" @click.stop>
-                  <button
-                    v-if="canRoute(channel)"
-                    class="wb-ghost-btn"
-                    data-tone="brand"
-                    type="button"
-                    :disabled="busy"
-                    @click="begin(channel)"
+                <span>{{ labels.filterAll }}</span>
+              </button>
+              <button
+                v-for="cat in categorySummaries"
+                :key="cat.id"
+                type="button"
+                class="wb-pill"
+                :aria-pressed="categoryFilter === cat.id"
+                @click="categoryFilter = categoryFilter === cat.id ? 'all' : cat.id"
+              >
+                <span>{{ cat.label }}</span>
+                <strong class="domain-numeric">{{ cat.done }}/{{ cat.total }}</strong>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="!visibleSlotGroups.length && !visibleCustomChannels.length" class="domain-empty-box">
+            <p>{{ labels.noCategoryMatch }}</p>
+            <button type="button" class="domain-button" @click="resetFilters">{{ labels.showAllCategories }}</button>
+          </div>
+
+          <section
+            v-for="group in visibleSlotGroups"
+            :key="group.id"
+            class="domain-stack slot-group"
+            :data-testid="`slot-group-${group.id}`"
+          >
+            <div class="wb-section-head">
+              <h3 class="wb-section-title">
+                <component :is="categoryIcon(group.id)" :size="15" aria-hidden="true" />
+                <span>{{ group.label }}</span>
+              </h3>
+              <span class="domain-badge" :data-tone="group.done === group.total ? 'ok' : undefined">
+                {{ labels.slotGroupProgress.replace('{done}', String(group.done)).replace('{total}', String(group.total)) }}
+              </span>
+            </div>
+
+            <div class="slot-grid">
+              <article
+                v-for="row in group.slots"
+                :key="row.spec.id"
+                class="slot-card"
+                :class="{ 'is-unconfigured': row.status === 'missing', 'is-required-missing': row.status === 'missing' && row.spec.required }"
+                :data-testid="`model-slot-${row.spec.id}`"
+                :data-slot-status="row.status"
+              >
+                <div class="slot-card-head">
+                  <div class="slot-card-title">
+                    <span
+                      class="wb-dot"
+                      :data-tone="row.status === 'ready' ? 'ok' : row.status === 'attention' || (row.status === 'missing' && row.spec.required) ? 'warn' : undefined"
+                      aria-hidden="true"
+                    />
+                    <strong class="domain-truncate">{{ row.copy.name }}</strong>
+                    <span v-if="row.spec.required" class="domain-badge" data-tone="brand">{{ labels.slotRequired }}</span>
+                    <span v-else-if="row.status === 'missing' && row.spec.fallbackTo === 'model'" class="domain-badge">
+                      {{ labels.slotFallbackChat }}
+                    </span>
+                  </div>
+                  <div class="domain-actions">
+                    <span class="domain-badge" :data-tone="slotStatusBadge(row).tone">
+                      {{ slotStatusBadge(row).text }}
+                    </span>
+                    <button
+                      v-if="row.status !== 'missing' && row.endpointRefs.length"
+                      type="button"
+                      class="wb-ghost-btn"
+                      data-tone="brand"
+                      :disabled="busy"
+                      @click="createForSlot(row)"
+                    >
+                      <Plus :size="13" aria-hidden="true" />{{ labels.addBackup }}
+                    </button>
+                  </div>
+                </div>
+
+                <p class="slot-card-desc">{{ row.copy.purpose }}</p>
+
+                <!-- Configured channels inside this capability slot -->
+                <div v-if="row.channels.length" class="slot-channel-list">
+                  <div
+                    v-for="{ channel, meta, keys } in row.channels"
+                    :key="channel.channelId"
+                    class="slot-channel-row"
+                    :class="{ 'is-selected': inspectedChannelId === channel.channelId }"
+                    data-testid="pool-channel-card"
+                    role="button"
+                    tabindex="0"
+                    @click="openDrawer(channel)"
+                    @keydown.enter="openDrawer(channel)"
                   >
-                    {{ labels.route }}
-                  </button>
-                  <button
-                    v-if="data.canManagePublic"
-                    class="wb-ghost-btn"
-                    type="button"
-                    :disabled="busy"
+                    <div class="slot-channel-main">
+                      <span class="domain-badge" :data-tone="channel.priority === 0 ? 'brand' : undefined">
+                        {{ meta.routeRole }}
+                      </span>
+                      <div class="slot-channel-info">
+                        <span class="slot-channel-model domain-truncate">{{ meta.displayName }}</span>
+                        <span v-if="meta.subtitle" class="slot-channel-sub domain-truncate">{{ meta.subtitle }}</span>
+                      </div>
+                    </div>
+                    <div class="slot-channel-meta">
+                      <span class="domain-badge" :data-tone="keyHealthBadge(keys).tone">
+                        {{ keyHealthBadge(keys).text }}
+                      </span>
+                      <span v-if="!channel.enabled" class="domain-badge">{{ t('common.off') }}</span>
+                      <div class="slot-channel-actions" @click.stop>
+                        <button
+                          v-if="canRoute(channel)"
+                          class="wb-ghost-btn"
+                          data-tone="brand"
+                          type="button"
+                          :disabled="busy"
+                          @click="begin(channel)"
+                        >
+                          {{ labels.route }}
+                        </button>
+                        <button
+                          class="wb-ghost-btn"
+                          type="button"
+                          :disabled="busy"
+                          @click="openDrawer(channel)"
+                        >
+                          <SlidersHorizontal :size="13" aria-hidden="true" />{{ labels.manage }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Unconfigured slot guidance & action footer -->
+                <div v-else class="slot-empty-foot">
+                  <p class="slot-card-tier">{{ labels.recommendPrefix }}{{ row.copy.tier }}</p>
+                  <div class="domain-actions">
+                    <button
+                      v-if="row.endpointRefs.length"
+                      type="button"
+                      class="domain-button"
+                      data-tone="brand"
+                      :disabled="busy"
+                      @click="createForSlot(row)"
+                    >
+                      <Plus :size="13" aria-hidden="true" />{{ labels.bindNow }}
+                    </button>
+                    <button
+                      type="button"
+                      class="wb-ghost-btn"
+                      data-tone="brand"
+                      @click="openSlotGuide(row.spec.id)"
+                    >
+                      <BookOpen :size="13" aria-hidden="true" />{{ labels.setupGuide }}
+                    </button>
+                    <button
+                      v-if="row.spec.id === 'model' && data.canUsePrivate"
+                      type="button"
+                      class="wb-ghost-btn"
+                      @click="switchToPrivateModels"
+                    >
+                      {{ labels.usePrivateInstead }}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- Extra custom / non-standard channels (if any) -->
+          <section v-if="visibleCustomChannels.length" class="domain-stack slot-group" data-testid="slot-group-other">
+            <div class="wb-section-head">
+              <h3 class="wb-section-title">
+                <Layers :size="15" aria-hidden="true" />
+                <span>{{ labels.categoryOther }}</span>
+              </h3>
+              <span class="domain-badge">{{ labels.slotChannelCount.replace('{count}', String(visibleCustomChannels.length)) }}</span>
+            </div>
+            <div class="wb-table-wrap">
+              <table class="wb-table">
+                <thead>
+                  <tr>
+                    <th scope="col">{{ labels.colChannel }}</th>
+                    <th scope="col">{{ labels.colRouting }}</th>
+                    <th scope="col">{{ labels.colKeys }}</th>
+                    <th scope="col">{{ labels.colStatus }}</th>
+                    <th scope="col" class="col-actions">{{ labels.colActions }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="{ channel, meta, keys } in visibleCustomChannels"
+                    :key="channel.channelId"
+                    class="is-clickable"
+                    :class="{ 'is-selected': inspectedChannelId === channel.channelId }"
+                    data-testid="pool-channel-card"
                     @click="openDrawer(channel)"
                   >
-                    <SlidersHorizontal :size="13" aria-hidden="true" />{{ labels.manage }}
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                    <td>
+                      <span class="wb-cell-title">{{ meta.title }}</span>
+                      <span class="wb-cell-sub">
+                        {{ providerLabel(channel.provider) }}<template v-if="meta.subtitle"> · {{ meta.subtitle }}</template>
+                      </span>
+                    </td>
+                    <td>
+                      <span class="domain-badge">{{ meta.routeRole }}</span>
+                      <span class="domain-muted pool-weight"> {{ labels.weight }} {{ channel.weight }}</span>
+                    </td>
+                    <td>
+                      <span class="domain-badge" :data-tone="keyHealthBadge(keys).tone">
+                        {{ keyHealthBadge(keys).text }}
+                      </span>
+                    </td>
+                    <td>
+                      <span class="domain-badge" :data-tone="channel.enabled ? 'ok' : undefined">
+                        {{ t(channel.enabled ? 'common.on' : 'common.off') }}
+                      </span>
+                    </td>
+                    <td class="col-actions" @click.stop>
+                      <button
+                        v-if="canRoute(channel)"
+                        class="wb-ghost-btn"
+                        data-tone="brand"
+                        type="button"
+                        :disabled="busy"
+                        @click="begin(channel)"
+                      >
+                        {{ labels.route }}
+                      </button>
+                      <button
+                        class="wb-ghost-btn"
+                        type="button"
+                        :disabled="busy"
+                        @click="openDrawer(channel)"
+                      >
+                        <SlidersHorizontal :size="13" aria-hidden="true" />{{ labels.manage }}
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </template>
+
+        <!-- Member View (non-owner): Shared channels available to member -->
+        <template v-else>
+          <div v-if="apiChannels.length > 3" class="wb-toolbar">
+            <span class="wb-section-title">{{ labels.api }} ({{ filteredMemberChannels.length }})</span>
+            <input
+              v-model="searchText"
+              type="search"
+              class="wb-search"
+              :placeholder="labels.searchPlaceholder"
+              :aria-label="labels.searchPlaceholder"
+            />
+          </div>
+          <p v-if="!apiChannels.length" class="domain-empty">{{ t('common.empty') }}</p>
+          <div v-else class="wb-table-wrap">
+            <table class="wb-table">
+              <thead>
+                <tr>
+                  <th scope="col">{{ labels.colChannel }}</th>
+                  <th scope="col">{{ labels.colRouting }}</th>
+                  <th scope="col">{{ labels.colStatus }}</th>
+                  <th v-if="data.canRoutePublic" scope="col" class="col-actions">{{ labels.colActions }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="{ channel, meta } in filteredMemberChannels"
+                  :key="channel.channelId"
+                  class="is-clickable"
+                  :class="{ 'is-selected': inspectedChannelId === channel.channelId }"
+                  data-testid="pool-channel-card"
+                  @click="openDrawer(channel)"
+                >
+                  <td>
+                    <span class="wb-cell-title">{{ meta.title }}</span>
+                    <span class="wb-cell-sub">{{ providerLabel(channel.provider) }}</span>
+                  </td>
+                  <td>
+                    <span class="domain-badge">{{ meta.routeRole }}</span>
+                    <span class="domain-muted pool-weight"> {{ labels.weight }} {{ channel.weight }}</span>
+                  </td>
+                  <td>
+                    <span class="domain-badge" :data-tone="channel.enabled ? 'ok' : undefined">
+                      {{ t(channel.enabled ? 'common.on' : 'common.off') }}
+                    </span>
+                  </td>
+                  <td v-if="data.canRoutePublic" class="col-actions" @click.stop>
+                    <button
+                      v-if="canRoute(channel)"
+                      class="wb-ghost-btn"
+                      data-tone="brand"
+                      type="button"
+                      :disabled="busy"
+                      @click="begin(channel)"
+                    >
+                      {{ labels.route }}
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
       </section>
 
       <!-- Tab 2: Private Models -->
@@ -945,6 +1576,44 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
         </div>
       </aside>
     </div>
+
+    <!-- Right-side Unconfigured Slot Setup Guide Drawer -->
+    <div v-if="guidedSlot && data?.canManagePublic" class="wb-drawer-backdrop" @click.self="closeDrawer">
+      <aside class="wb-drawer" role="dialog" aria-modal="true" data-testid="pool-slot-guide-drawer">
+        <header class="wb-drawer-header">
+          <div class="domain-wrap">
+            <h2>{{ guidedSlot.copy.name }} · {{ labels.guideTitle }}</h2>
+            <p class="domain-muted">{{ categoryLabel(guidedSlot.spec.category) }} · {{ guidedSlot.spec.id }}</p>
+          </div>
+          <button type="button" class="wb-ghost-btn" :aria-label="labels.closeDrawer" @click="closeDrawer">
+            <X :size="16" />
+          </button>
+        </header>
+        <div class="wb-drawer-body">
+          <div class="pool-drawer-card domain-stack">
+            <strong>{{ labels.guideStatusTitle }}</strong>
+            <p class="domain-muted">{{ labels.guideStatusMissing }}</p>
+            <p v-if="guidedSlot.spec.required" class="slot-guide-note">{{ labels.guideStatusRequired }}</p>
+            <p v-else-if="guidedSlot.spec.fallbackTo === 'model'" class="slot-guide-note">{{ labels.guideStatusFallback }}</p>
+          </div>
+          <div class="pool-drawer-card domain-stack">
+            <strong>{{ labels.guideRecommend }}</strong>
+            <p class="domain-muted">{{ guidedSlot.copy.purpose }}</p>
+            <p class="slot-card-tier">{{ labels.recommendPrefix }}{{ guidedSlot.copy.tier }}</p>
+          </div>
+          <div class="domain-stack">
+            <strong class="wb-section-title">{{ labels.guideConfigTitle }}</strong>
+            <p class="domain-muted">{{ labels.guideConfigHint }}</p>
+            <RawContent :text="slotConfigSnippet(guidedSlot.spec)" />
+          </div>
+          <div v-if="guidedSlot.spec.id === 'model' && data.canUsePrivate" class="domain-actions">
+            <button type="button" class="domain-button" data-tone="brand" @click="switchToPrivateModels">
+              {{ labels.usePrivateInstead }}
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
   </article>
 </template>
 
@@ -954,6 +1623,143 @@ function keyAction(action: 'probe' | 'enable' | 'disable', key: AccountKey) {
 .pool-budget-details { padding: 8px 12px; }
 .pool-budget-table-wrap { margin-top: 10px; }
 .pool-weight { font-size: 12px; margin-inline-start: 4px; }
+.pool-filter-bar { display: grid; gap: 8px; }
+.pool-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.wb-pill[data-tone='warn']:not([aria-pressed='true']) {
+  border-color: color-mix(in srgb, var(--sh-warn) 45%, var(--sh-border));
+  color: var(--sh-warn);
+}
+
+.slot-group { gap: 8px; }
+.slot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  gap: 10px;
+}
+.slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--sh-border);
+  border-radius: var(--sh-radius-md);
+  background: var(--sh-card);
+  min-width: 0;
+}
+.slot-card.is-unconfigured {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--sh-subtle) 55%, var(--sh-card));
+}
+.slot-card.is-required-missing {
+  border-color: color-mix(in srgb, var(--sh-warn) 65%, var(--sh-border));
+  background: color-mix(in srgb, var(--sh-warn-soft) 35%, var(--sh-card));
+}
+.slot-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.slot-card-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13.5px;
+}
+.slot-card-desc {
+  font-size: 12px;
+  color: var(--sh-text-3);
+  line-height: 1.45;
+}
+.slot-card-tier {
+  font-size: 12px;
+  color: var(--sh-text-2);
+}
+
+.slot-channel-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 2px;
+}
+.slot-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--sh-border);
+  border-radius: var(--sh-radius-control);
+  background: var(--sh-surface);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.slot-channel-row:hover {
+  border-color: var(--sh-border-strong);
+  background: var(--sh-hover);
+}
+.slot-channel-row.is-selected {
+  border-color: var(--sh-brand-border);
+  background: var(--sh-brand-soft);
+}
+.slot-channel-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.slot-channel-info {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.slot-channel-model {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sh-text);
+}
+.slot-channel-sub {
+  font-size: 11.5px;
+  color: var(--sh-text-3);
+}
+.slot-channel-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.slot-channel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.slot-empty-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px dashed var(--sh-border);
+}
+.slot-guide-note {
+  font-size: 12.5px;
+  color: var(--sh-text-2);
+  line-height: 1.5;
+}
+
 .pool-route { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .pool-aliases { grid-column: 1 / -1; }
 .pool-drawer-card {

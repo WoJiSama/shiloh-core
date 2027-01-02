@@ -12,6 +12,7 @@ vi.mock('../../shared-ui', async () => {
     useUiPreferences: () => ({ locale: ref('en-US'), t: (key: string) => enUS[key as keyof typeof enUS] ?? key }),
     formatDate: (_locale: string, timestamp: number) => String(timestamp),
     translatePublicMessage: () => 'Unable to update account pool',
+    RawContent: { props: ['text'], template: '<pre data-shiloh-raw-content>{{ text }}</pre>' },
   }
 })
 
@@ -231,9 +232,10 @@ it('lets members with routing access edit only the shared model, priority and we
   } finally { wrapper.unmount() }
 })
 
-it('humanizes auto-generated v8 channels and legacy-v8 keys, and groups channels by purpose filter', async () => {
+it('groups channels under capability slots, highlights unconfigured slots, and opens setup guide or pre-filled bind form', async () => {
   transport.query.mockResolvedValue({
     ...data,
+    endpointRefs: ['config:model:0', 'config:tools.images.generation:0', 'config:tools.images.generation:1'],
     channels: [
       {
         channelId: 'v8-0dc68b0f0374d1f4bc96aa4119041436',
@@ -245,7 +247,20 @@ it('humanizes auto-generated v8 channels and legacy-v8 keys, and groups channels
           grok: 'grok-imagine-image-quality',
         },
         enabled: true,
-        priority: 2,
+        priority: 0,
+        weight: 1,
+      },
+      {
+        channelId: 'v8-4d908b761318eb6769fc588d7016145f',
+        provider: 'images',
+        track: 'api',
+        aliases: {
+          'tools.images.generation': 'gpt-image-2',
+          model: 'gpt-image-2',
+          'krill-image-2': 'gpt-image-2',
+        },
+        enabled: true,
+        priority: 1,
         weight: 1,
       },
       {
@@ -276,17 +291,38 @@ it('humanizes auto-generated v8 channels and legacy-v8 keys, and groups channels
   const wrapper = mount(PlatformAccountPool)
   try {
     await flushPromises()
-    expect(wrapper.text()).toContain('Image generation · grok-imagine-image-quality')
-    expect(wrapper.text()).toContain('Personal memory extraction · gpt-4o-mini')
+    // Image generation slot groups both primary and backup channels together
+    const imageSlot = wrapper.get('[data-testid="model-slot-tools.images.generation"]')
+    expect(imageSlot.attributes('data-slot-status')).toBe('ready')
+    expect(imageSlot.text()).toContain('Image generation')
+    expect(imageSlot.text()).toContain('grok-imagine-image-quality')
+    expect(imageSlot.text()).toContain('gpt-image-2')
+    expect(imageSlot.findAll('[data-testid="pool-channel-card"]')).toHaveLength(2)
+
+    // Unconfigured slots are explicitly visible with status + guidance
+    const rerankSlot = wrapper.get('[data-testid="model-slot-semanticMemory.rerank"]')
+    expect(rerankSlot.attributes('data-slot-status')).toBe('missing')
+    expect(rerankSlot.text()).toContain('Not configured')
     expect(wrapper.text()).not.toContain('v8-0dc68b0f0374d1f4bc96aa4119041436')
     expect(wrapper.text()).not.toContain('legacy-v8')
-    expect(wrapper.findAll('[data-testid="pool-channel-card"]')).toHaveLength(2)
 
-    await wrapper.findAll('.wb-pill').find((chip) => chip.text().includes('Image tools'))!.trigger('click')
-    expect(wrapper.findAll('[data-testid="pool-channel-card"]')).toHaveLength(1)
-    expect(wrapper.get('[data-testid="pool-channel-card"]').text()).toContain('grok-imagine-image-quality')
+    // Filtering by Unconfigured hides configured slots and shows only missing ones
+    await wrapper.findAll('.wb-pill').find((chip) => chip.text().includes('Unconfigured'))!.trigger('click')
+    expect(wrapper.find('[data-testid="model-slot-tools.images.generation"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="model-slot-semanticMemory.rerank"]').exists()).toBe(true)
 
-    await wrapper.get('[data-testid="pool-channel-card"]').trigger('click')
+    // Clicking Setup guide on an unconfigured slot opens the slot guidance drawer
+    await wrapper.get('[data-testid="model-slot-semanticMemory.rerank"] button').trigger('click')
+    expect(wrapper.get('[data-testid="pool-slot-guide-drawer"]').text()).toContain('semanticMemory.rerank')
+
+    // Unconfigured slot with a host endpointRef offers one-click Bind channel with pre-filled form
+    await wrapper.get('[data-testid="model-slot-model"]').findAll('button').find((b) => b.text().includes('Bind channel'))!.trigger('click')
+    expect((wrapper.get('form select').element as HTMLSelectElement).value).toBe('config:model:0')
+    expect((wrapper.get('form textarea').element as HTMLTextAreaElement).value).toBe('model = ')
+
+    // Reset filter and open channel drawer to verify Default config key humanization
+    await wrapper.findAll('.wb-pill').find((chip) => chip.text().includes('All slots'))!.trigger('click')
+    await wrapper.get('[data-testid="model-slot-tools.images.generation"] [data-testid="pool-channel-card"]').trigger('click')
     await flushPromises()
     expect(wrapper.get('[data-testid="pool-channel-drawer"]').text()).toContain('Default config key')
   } finally { wrapper.unmount() }
